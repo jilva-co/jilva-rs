@@ -289,7 +289,7 @@ impl<C: Component> ErasedComponent for C {
             .ok_or_else(state_mismatch::<C>)?;
         #[cfg(debug_assertions)]
         let before = Component::view(self, state, cx).ok();
-        let mut effects = Effects::new();
+        let mut effects = Effects::with_size(cx.size());
         let outcome = self.update(state, Event::from(input), &mut effects)?;
         let mut change = outcome.change();
         while let Some(message) = effects.next_message() {
@@ -309,8 +309,6 @@ impl<C: Component> ErasedComponent for C {
                 std::any::type_name::<C>()
             );
         }
-        #[cfg(not(debug_assertions))]
-        let _ = cx;
         Ok(Delivered {
             outcome,
             change,

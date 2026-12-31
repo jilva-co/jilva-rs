@@ -383,8 +383,8 @@ impl View {
     /// Long words split only between graphemes. A double-width grapheme in
     /// a one-column region becomes one styled blank. Control-bearing and
     /// zero-width graphemes are skipped, as in [`View::text`]. This does not
-    /// perform language-specific line breaking or intrinsic measurement;
-    /// the parent must allocate enough rows. Excess rows clip safely.
+    /// perform language-specific line breaking. Use [Self::text_height] to
+    /// allocate rows. Excess rows clip safely.
     ///
     /// ```rust
     /// use jilva_core::{Buffer, View};
@@ -399,6 +399,40 @@ impl View {
             *wrap = true;
         }
         self
+    }
+
+    /// Measures the number of rows a text view needs at a given width.
+    /// Uses the same line breaks as painting. Zero width needs zero rows.
+    /// Returns [None] for views other than text.
+    #[must_use]
+    pub fn text_height(&self, width: u16) -> Option<usize> {
+        let Node::Text { lines, wrap, .. } = &self.0 else {
+            return None;
+        };
+        if width == 0 {
+            return Some(0);
+        }
+        if !wrap {
+            return Some(lines.len());
+        }
+        Some(
+            lines
+                .iter()
+                .map(|line| {
+                    let glyphs = line_glyphs(line);
+                    wrapped_rows(&glyphs, width).count()
+                })
+                .sum(),
+        )
+    }
+
+    /// Builds a viewport from already broken rows without wrapping again.
+    pub(crate) fn text_rows(lines: Vec<Vec<Span>>) -> Self {
+        Self(Node::Text {
+            lines,
+            align: Align::Start,
+            wrap: false,
+        })
     }
 
     /// Stacks children left to right, each sized by its constraint.
@@ -775,71 +809,56 @@ fn paint_text(lines: &[Vec<Span>], align: Align, area: Rect, buffer: &mut Buffer
     }
 }
 
+type Glyph<'a> = (&'a str, u8, ResolvedAttributes);
+
+fn line_glyphs(line: &[Span]) -> Vec<Glyph<'_>> {
+    line.iter()
+        .flat_map(|span| {
+            graphemes(span.text()).filter_map(|text| {
+                let width = cluster_width(text);
+                (width != 0).then_some((text, width, *span.attrs()))
+            })
+        })
+        .collect()
+}
+
+fn wrapped_rows<'a, 'b>(
+    glyphs: &'a [Glyph<'b>],
+    width: u16,
+) -> impl Iterator<Item = (&'a [Glyph<'b>], u16)> {
+    let mut start = 0;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let line = crate::text::fit(
+            glyphs[start..]
+                .iter()
+                .enumerate()
+                .map(|(at, (text, width, _))| (at, *text, *width)),
+            glyphs.len() - start,
+            width,
+            true,
+        );
+        let row = &glyphs[start..start + line.end];
+        start += line.next;
+        done = start == glyphs.len();
+        Some((row, line.width))
+    })
+}
+
 fn paint_wrapped_text(lines: &[Vec<Span>], align: Align, area: Rect, buffer: &mut Buffer) {
     let mut y = u32::from(area.y);
     for line in lines {
         if y >= area.bottom() || y > u32::from(u16::MAX) {
             break;
         }
-        // Borrow the existing text and styles; never rebuild styled strings.
-        let glyphs: Vec<_> = line
-            .iter()
-            .flat_map(|span| {
-                graphemes(span.text()).filter_map(|text| {
-                    let width = cluster_width(text);
-                    (width != 0).then_some((text, width, *span.attrs()))
-                })
-            })
-            .collect();
-        if glyphs.is_empty() {
-            y += 1;
-            continue;
-        }
-        let mut start = 0;
-        while start < glyphs.len() && y < area.bottom() && y <= u32::from(u16::MAX) {
-            let mut end = start;
-            let mut used = 0;
-            let mut space = None;
-            let mut has_ink = false;
-            while let Some((text, width, _)) = glyphs.get(end) {
-                if used + u32::from(*width) > u32::from(area.width) {
-                    break;
-                }
-                used += u32::from(*width);
-                if *text == " " {
-                    if has_ink {
-                        space = Some(end);
-                    }
-                } else {
-                    has_ink = true;
-                }
-                end += 1;
+        let glyphs = line_glyphs(line);
+        for (row, width) in wrapped_rows(&glyphs, area.width) {
+            if y >= area.bottom() || y > u32::from(u16::MAX) {
+                return;
             }
-            if end == start {
-                // Consume a too-wide cluster, so even a 1-column viewport
-                // makes progress without emitting half of a wide glyph.
-                buffer.fill(Rect::new(area.x, y as u16, 1, 1), glyphs[start].2);
-                start += 1;
-                y += 1;
-                continue;
-            }
-            if end < glyphs.len()
-                && glyphs[end].0 != " "
-                && let Some(at) = space.filter(|at| *at > start)
-            {
-                end = at;
-            }
-            let soft_break = end < glyphs.len();
-            let mut visible_end = end;
-            if soft_break {
-                while visible_end > start && glyphs[visible_end - 1].0 == " " {
-                    visible_end -= 1;
-                }
-            }
-            let width: u16 = glyphs[start..visible_end]
-                .iter()
-                .map(|(_, w, _)| u16::from(*w))
-                .sum();
             let free = area.width - width;
             let offset = match align {
                 Align::Start => 0,
@@ -847,14 +866,8 @@ fn paint_wrapped_text(lines: &[Vec<Span>], align: Align, area: Rect, buffer: &mu
                 Align::End => free,
             };
             let mut x = area.x.saturating_add(offset);
-            for (text, _, attrs) in &glyphs[start..visible_end] {
+            for (text, _, attrs) in row {
                 x = buffer.set_string_clipped(x, y as u16, text, *attrs, area);
-            }
-            start = end;
-            if soft_break {
-                while start < glyphs.len() && glyphs[start].0 == " " {
-                    start += 1;
-                }
             }
             y += 1;
         }
@@ -1028,6 +1041,17 @@ mod tests {
             ["abc", "   "],
             "wrapping stays opt-in"
         );
+    }
+
+    #[test]
+    fn measured_text_height_matches_the_styled_paint_pass() {
+        let view = View::line([Span::new("hel", red()), Span::plain("lo wide")]).wrap();
+        assert_eq!(view.text_height(5), Some(2));
+        assert_eq!(view.text_height(0), Some(0));
+        assert_eq!(View::empty().text_height(5), None);
+        let view = View::text("ab\n\n日e\u{301}\n").wrap();
+        assert_eq!(view.text_height(1), Some(6));
+        assert_eq!(view.text_height(4), Some(4));
     }
 
     #[test]

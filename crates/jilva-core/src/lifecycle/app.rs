@@ -120,6 +120,7 @@ pub trait Model {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effects<M = ()> {
+    size: (u16, u16),
     messages: VecDeque<M>,
     quit: bool,
     theme: Option<Theme>,
@@ -138,12 +139,27 @@ impl<M> Effects<M> {
     /// of a model's `update` make their own.
     #[must_use]
     pub const fn new() -> Self {
+        Self::with_size((0, 0))
+    }
+
+    /// Creates an empty queue with the current screen size. Useful for
+    /// testing an update without a driver.
+    #[must_use]
+    pub const fn with_size(size: (u16, u16)) -> Self {
         Self {
+            size,
             messages: VecDeque::new(),
             quit: false,
             theme: None,
             wakeup: None,
         }
+    }
+
+    /// Screen columns and rows for this update, including the first input
+    /// and follow-ups after a resize. [Self::new] alone supplies (0, 0).
+    #[must_use]
+    pub const fn size(&self) -> (u16, u16) {
+        self.size
     }
 
     /// Asks the runtime to stop after this batch. No frame is painted for a
@@ -610,7 +626,13 @@ impl<M: Model> App<M> {
         event: Event<M::Message>,
         budget: &mut FollowUps,
     ) -> Result<(Outcome, Change, bool)> {
-        let mut effects = Effects::new();
+        let size = self
+            .session
+            .as_ref()
+            .ok_or_else(|| Error::Lifecycle("running App has no session".into()))?
+            .context
+            .size();
+        let mut effects = Effects::with_size(size);
         let outcome = self.model.update(event, &mut effects)?;
         let mut change = outcome.change();
         while let Some(message) = effects.next_message() {

@@ -1,6 +1,6 @@
 # Jilva project guide
 
-Updated **2026-12-31** for external messages and scheduled wakeups. This is the single maintained
+Updated **2026-12-31** for streaming text, cached reflow and the multiline prompt. This is the single maintained
 design and planning document. [Quick start](../README.md#try-it) ·
 [Architecture](#architecture) · [Comparison](#framework-comparison) ·
 [Plan](#development-plan) · [Decisions](#design-decisions).
@@ -11,8 +11,9 @@ design and planning document. [Quick start](../README.md#try-it) ·
 | --- | --- | --- |
 | [Terminal](../crates/jilva-terminal/src/backend.rs) | Optional Crossterm, typed input/output, cleanup, capability snapshots, fault-injecting test backend | Managed inline viewport and shell scrollback |
 | [Renderer](../crates/jilva-core/src/renderer.rs) | Grapheme cells, wide-glyph repair, clipping, diff, explicit damage regions, colour degradation | Runtime-generated damage; `Renderer::render` still paints and compares the whole viewport |
-| [Layout and views](../crates/jilva-core/src/view.rs) | Flex rows/columns, constraints, spans, opt-in grapheme-safe wrapping, overlays, axis padding, borders, gradients | Intrinsic measurement, language-specific line breaking, scrolling, grid |
-| [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups and cancellation | Transcript reflow and scrolling |
+| [Layout and views](../crates/jilva-core/src/view.rs) | Flex rows/columns, constraints, spans, opt-in grapheme-safe wrapping, overlays, axis padding, borders, gradients | General container measurement, language-specific line breaking, grid |
+| [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups and cancellation | Session recording and replay |
+| [Streaming text](../crates/jilva-core/src/transcript.rs) | Text height measurement, bounded transcript, cached reflow, anchored scrolling, [multiline prompt](../crates/jilva-core/src/prompt.rs) | Inline terminal output and reusable agent cards |
 | [Components](../crates/jilva-core/src/component.rs) | Framework-owned slots, keys, cleanup, Tab focus, bubbling | Parent messages, focus events/scopes, mouse hit-testing; configurations are boxed per description |
 | [Style](../crates/jilva-core/src/style.rs) | 14 semantic roles, dark/light themes, partial overrides, extensions, composed states, cached tier resolution, runtime switching | Configurable overlay definitions, theme-file adapters |
 | [Motion](../crates/jilva-core/src/motion.rs) | Easing, retargetable transitions, injected time, reduced-motion sampling | Automatic component and theme animation |
@@ -142,6 +143,49 @@ later items yield first. Tiny regions clip safely; a running app rejects zero si
 currently share the full paint path. Damage regions help only when supplied by
 a lower-level caller; sparse terminal output alone does not prove cheap updates.
 
+### Streaming text and editing
+
+The [streaming example](../examples/streaming.rs) uses app-owned
+`Transcript` and `Prompt` values. `Effects::size()` supplies screen geometry
+during updates, including initial input and follow-ups after a resize.
+`Context::size()` supplies it during description. The app allocates a
+viewport explicitly and uses `View::text_height(width)` for intrinsic text
+height. This measures text, including styled spans, with the same breaks as
+painting. General container measurement remains open.
+
+`Transcript::append` joins chunks verbatim. A newline finishes a logical
+line and starts another, including an empty trailing line. The default
+limits are 1 MiB of UTF-8 including separators, 10,000 logical lines and
+32,768 cached row ranges. The oldest complete lines leave first. An oversized
+unfinished line retains a grapheme-safe suffix. `TranscriptLimits` sets the
+three caps. A zero cache budget retains counts for navigation and computes
+ranges as needed. The logical index is bounded by the line limit.
+
+The first layout and width changes may scan retained text. Appending
+invalidates only the unfinished line and indexes new lines. Each cached
+line holds source ranges, independent of theme. If there is insufficient
+space for a line's ranges, its count remains indexed and the visible part
+is rewrapped on demand. The viewport describes only visible rows and
+resolves styles from the current context. A single very long unfinished
+line can still require a full scan of that line.
+
+`Transcript::scroll(width, height, delta)` moves by visual rows. A negative
+delta shows older content. Scrolling back pins a logical line and byte
+offset. Reflow chooses the row containing that position. If retention
+evicts the anchor, it clamps to the oldest surviving text. Scrolling to the
+bottom or calling `follow_tail` resumes automatic following.
+
+`Prompt::handle` consumes text, paste and navigation events. Enter inserts
+a newline, Ctrl+S submits, Ctrl+P/N navigate bounded history, and Tab and
+Ctrl+C remain available to the app. Recall restores the unsent draft and its
+caret when moving past the newest entry. Edits preserve grapheme boundaries
+and spaces. Paste normalizes CRLF and CR to LF and rejects other control
+characters or oversized edits atomically. The defaults are 16 KiB per draft,
+8 KiB per paste and 64 history entries. The themed caret stays visible in
+a clipped viewport. Enable bracketed paste explicitly on the terminal
+backend. See [streaming tests](../tests/streaming.rs) for retention,
+anchor, wrapping and editing examples.
+
 ### Theming contract
 
 The implementation provides 14 roles: Background, Surface, Overlay, Border,
@@ -225,7 +269,7 @@ Rust alpha. General TUIs remain supported; the streaming demo sets priorities.
 ## Development plan
 
 Each milestone is a small sequence of reviewable PRs, in dependency order.
-Milestones 1 and 2 are implemented. Milestones 3–7 remain planned.
+Milestones 1–3 are implemented. Milestones 4–7 remain planned.
 Visual quality is a release gate: review real renderer frames in dark/light and
 mono at wide/compact sizes, preserve focus/state through resize, and keep the
 primary action and exit visible. New widgets must meet the same baseline.
@@ -234,25 +278,23 @@ primary action and exit visible. New widgets must meet the same baseline.
 | --- | --- | --- |
 | 1 | Theme resolver in `style.rs`, context/view integration, facade exports | Reconcile 4 vs 14 tokens; dark/light snapshots across truecolor/256/16/mono; partial overrides and Selected+Focused/Disabled cases; theme switch leaves geometry/focus intact |
 | 2 | External typed messages and scheduled wakeups in runtime/driver | Bounded ingress with explicit full/disconnected results; per-turn fairness; deterministic ordering; cancellation/shutdown; fake-clock animation advances without keyboard input and stops waking when idle |
-| 3 | Intrinsic measurement, cached reflow, viewport, multiline prompt (basic wrapping implemented) | Grapheme editing, paste limits, history; only visible transcript content painted; append preserves a scrolled-up anchor; resize reflows correctly; configurable byte/item/cache caps survive overflow |
+| 3 | Intrinsic text measurement, cached reflow, viewport, multiline prompt | Grapheme editing, paste limits, history; only visible transcript content painted; append preserves a scrolled-up anchor; resize reflows correctly; configurable byte/item/cache caps survive overflow |
 | 4 | Managed inline mode plus plain transcript adapter in terminal/renderer | Interactive footer + committed scrollback; one terminal writer; resize does not duplicate/erase history; normal/error/unwind restoration; redirected mode emits text without cursor controls |
 | 5 | Offline `agent_chat` example and reusable streaming components | Scripted replies, Markdown subset, code/tool/diff cards, approval; arbitrary chunk boundaries preserve final text; keyboard-only use, cancellation, no network/API key; same script drives headless tests |
 | 6 | Opt-in recording/replay adapter and regression helper | Versioned initial state fixture + capabilities, dimensions, theme, width-policy/build identity, time, ordered input/messages/completions; replay runs no live effects; two replays match frames; report first mismatching event/cell |
 | 7 | Alpha completion, measured performance, external use | Text/list/table/input/tabs/status bar and accepted grid scope; tested examples/package; platform/terminal evidence; two independently written downstream apps; migration notes and declared MSRV policy |
 
-Next: milestone 3, intrinsic measurement, cached reflow, viewport and multiline prompt.
-Introduce a tiny scripted streaming example after
-milestone 3, then grow it through 4–6; do not wait for a complete widget gallery.
+Next: milestone 4, managed inline mode and plain transcript output.
+Grow the scripted streaming example through milestones 4–6.
 Parent-message routing and focus scopes belong with interactive widgets;
 explicitly design them before approval dialogs. Generic grid and additional
 widgets may proceed after transcript prerequisites, but remain alpha gates.
 Moving inline/recording/approval work into alpha changes the old scope:
 record that amendment before treating the expanded release plan as accepted.
 
-Wrapping caches must invalidate on width/theme changes as appropriate.
-First virtualization target: append rewraps the unfinished tail, then paints the
-viewport; initial layout and resize may scan history. Profile before adding
-arenas, interning, alternate dispatch, or dependencies for optimization.
+Profile long unfinished lines and cache overflow before optimizing further.
+The 100,000-append regression checks retained counts and viewport behavior.
+It does not measure peak memory or satisfy the streaming latency targets.
 
 Recording is explicitly enabled by the app; no automatic collection/upload.
 An app supplies its initial fixture and message codec; record external results
@@ -327,6 +369,7 @@ Keep checks in [CONTRIBUTING.md](../CONTRIBUTING.md) and API examples in rustdoc
 | This plan | Proposed, 2026-10-17 | Priorities and gates above; no new feature acceptance implied |
 | Theme integration | Implemented, review pending, 2026-10-17 | Preserve Selected alias; Context shares a resolved cache via Clone; fixed default transforms; no new dependencies |
 | External messages and wakeups | Implemented, review pending, 2026-12-31 | Bounded ingress and model wakeups extend the runtime draft. No executor or new dependencies. |
+| Streaming text and prompt | Implemented, review pending, 2026-12-31 | Text measurement, bounded source-indexed reflow, anchored scrolling, editor and update geometry. No new dependencies. |
 
 Keep future proposals in PR descriptions: problem, contract, alternatives,
 tests, and unresolved items with owners. Record dated maintainer decisions

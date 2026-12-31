@@ -20,6 +20,10 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) fn grapheme_indices(text: &str) -> impl DoubleEndedIterator<Item = (usize, &str)> {
+    text.grapheme_indices(true)
+}
+
 /// Returns the number of terminal cells one grapheme cluster occupies.
 ///
 /// Result is `0` (nothing to draw: empty, control-bearing, or a zero-width
@@ -109,7 +113,7 @@ pub fn text_width(text: &str) -> usize {
 pub fn truncate_to_width(text: &str, max_cols: usize) -> (&str, usize) {
     let mut used = 0usize;
     let mut end = 0usize;
-    for (offset, cluster) in text.grapheme_indices(true) {
+    for (offset, cluster) in grapheme_indices(text) {
         let width = usize::from(cluster_width(cluster));
         if used + width > max_cols {
             break;

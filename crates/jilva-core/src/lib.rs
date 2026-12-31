@@ -5,7 +5,7 @@
 //! [`Model`] and the sans-IO [`App`] runtime run through [`Driven`];
 //! [`Component`]s have framework-owned slots, identity, and focus.
 //! Semantic [`Theme`] palettes resolve roles and states across terminal tiers.
-//! Grid and a widget library are planned.
+//! [Transcript] and [Prompt] provide bounded streaming text and multiline editing.
 //!
 //! Platform-agnostic: this crate performs no terminal I/O and names no
 //! backend. See `docs/README.md#architecture` for the boundary contract.
@@ -21,8 +21,11 @@ pub mod layout;
 pub mod lifecycle;
 pub mod motion;
 pub mod output;
+pub mod prompt;
 pub mod renderer;
 pub mod style;
+mod text;
+pub mod transcript;
 pub mod view;
 
 pub use capabilities::{
@@ -39,6 +42,8 @@ pub use layout::{Align, Constraint, Direction, Layout, Rect};
 pub use lifecycle::{App, Context, Driven, Effects, LifecycleState, Model, Sender, TrySendError};
 pub use motion::{Easing, Lerp, Transition};
 pub use output::{Ansi16Color, OutputCommand, ResolvedAttributes, ResolvedColor};
+pub use prompt::{Prompt, PromptAction, PromptLimits};
 pub use renderer::{Buffer, Cell, Damage, DiffOptions, Renderer, diff, redraw};
 pub use style::{ResolvedStyle, ResolvedTheme, SemanticToken, StyleState, Theme};
+pub use transcript::{Transcript, TranscriptLimits};
 pub use view::{Backdrop, BorderStyle, Span, View};
