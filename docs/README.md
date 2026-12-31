@@ -210,21 +210,28 @@ anchor, wrapping and editing examples.
 
 ### Offline agent chat
 
-The [agent chat example](../examples/agent_chat.rs) streams a fixed greeting
-script into a seven-row inline footer. The example uses a multiline `Prompt`
-and one-shot wakeups. Esc cancels the current reply and its deadline. Completed
-blocks move to scrollback. No network, API key or filesystem changes are needed.
+The [agent chat example](../examples/agent_chat.rs) streams a greeting into
+a full-screen conversation. Try `Greet Ada` and press Ctrl+S. Finished cards
+retain their styles in a bounded history. Page Up/Down browse earlier cards
+and Ctrl+T switches between light and dark themes. Wide terminals show a
+side panel with the in-memory file and shortcuts. `--inline` uses an eight-row
+footer and commits completed blocks to shell scrollback.
+
+The multiline `Prompt` and one-shot wakeups drive both layouts. Esc cancels
+the current reply and its deadline. The example runs entirely in memory.
 
 `Reply::new(max_bytes)` accepts UTF-8 chunks up to the byte limit. An oversized
 chunk leaves the earlier text intact. `AgentCard::markdown` recognizes a single
 hash heading, dash list items and block quotes at the start of lines. The
 `code`, `tool` and `diff` constructors provide labeled blocks. Use `view` for
-themed wrapping and `plain_text` for unwrapped text in scrollback.
+themed wrapping, `panel` for a surface with an emphasized heading and
+`plain_text` for unwrapped text in scrollback.
 
 While an `Approval` is visible, the model routes keys exclusively to its
 decision handler. A fresh unmodified `y` approves a simulated patch preview.
 Enter, Esc and `n` decline. Paste and repeats cannot approve. The application
-owns the action. Enter keeps the resulting diff in scrollback and Esc dismisses it.
+owns the action. Enter keeps the resulting diff in the session and updates
+the in-memory file. Esc dismisses the preview.
 
 The same model and script run under an injected clock in the headless tests.
 `--headless` explicitly exercises the approval and preview keys. Redirected

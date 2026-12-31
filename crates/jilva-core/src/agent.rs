@@ -73,6 +73,13 @@ impl AgentCard {
         Self { lines }
     }
 
+    /// Displays a speaker name and literal message text. User input never
+    /// becomes a Markdown heading or a tool request.
+    #[must_use]
+    pub fn message(speaker: &str, text: &str) -> Self {
+        Self::labeled(SemanticToken::Accent, clean(speaker), text)
+    }
+
     /// Shows a language label and literal source lines.
     #[must_use]
     pub fn code(language: &str, source: &str) -> Self {
@@ -133,17 +140,40 @@ impl AgentCard {
             .join("\n")
     }
 
+    /// Returns a wrapped text view for a card on a themed surface. The
+    /// leading line gets a stronger heading and the body retains its roles.
+    /// Use [View::text_height] before adding padding or a border.
+    #[must_use]
+    pub fn panel(&self, cx: &Context) -> View {
+        self.styled(cx, true)
+    }
+
+    fn styled(&self, cx: &Context, panel: bool) -> View {
+        let surface = cx.style(SemanticToken::Surface);
+        View::text_rows(
+            self.lines
+                .iter()
+                .enumerate()
+                .map(|(index, (role, text))| {
+                    let mut attrs = cx.style(*role);
+                    if panel {
+                        attrs.bg = surface.bg;
+                    }
+                    if panel && index == 0 {
+                        attrs = attrs.with_bold();
+                    }
+                    vec![Span::new(text, attrs)]
+                })
+                .collect(),
+        )
+        .wrap()
+    }
+
     /// Resolves semantic colors against the current theme and wraps to the
     /// allocated width. Use [View::text_height] for layout.
     #[must_use]
     pub fn view(&self, cx: &Context) -> View {
-        View::text_rows(
-            self.lines
-                .iter()
-                .map(|(role, text)| vec![Span::new(text, cx.style(*role))])
-                .collect(),
-        )
-        .wrap()
+        self.styled(cx, false)
     }
 }
 
@@ -196,15 +226,29 @@ impl Approval {
     /// decision shortcuts visible even in a one-line viewport.
     #[must_use]
     pub fn view(&self, cx: &Context) -> View {
-        let controls = if cx.size().0 < 32 {
-            "y approve · n decline"
-        } else {
-            "y approve · n / Enter / Esc decline"
-        };
-        View::text_rows(vec![
-            vec![Span::new(controls, cx.style(SemanticToken::Warning))],
-            vec![Span::new(&self.action, cx.style(SemanticToken::Text))],
+        let key = cx.style(SemanticToken::Selection).with_bold();
+        let label = cx.style(SemanticToken::Text);
+        let controls = View::line([
+            Span::new(" Y ", key),
+            Span::new(" Preview    ", label),
+            Span::new(" Enter ", key),
+            Span::new(" Decline", label),
+        ]);
+        let action =
+            View::styled_text(&self.action, cx.style(SemanticToken::Warning).with_bold()).wrap();
+        if cx.size().0 < 36 {
+            return View::column([
+                (
+                    crate::Constraint::Length(1),
+                    View::styled_text("y preview · n decline", label),
+                ),
+                (crate::Constraint::Fill(1), action),
+            ]);
+        }
+        View::column([
+            (crate::Constraint::Length(1), controls),
+            (crate::Constraint::Fill(1), action),
         ])
-        .wrap()
+        .gap(u16::from(cx.size().0 >= 42 && cx.size().1 >= 6))
     }
 }

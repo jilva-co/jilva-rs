@@ -36,7 +36,9 @@ a design amendment (see [design decisions](docs/README.md#design-decisions)).
 - Milestone 5: the offline [agent chat](examples/agent_chat.rs) streams a
   bounded `Reply` and displays Markdown, code, tool and diff blocks with
   `AgentCard`. `Approval` handles explicit keyboard decisions. The example
-  supports cancellation and a deterministic `--headless` script.
+  supports cancellation and a deterministic `--headless` script. The
+  full-screen layout retains styled cards and adapts to terminal size.
+  Use `--inline` for shell scrollback.
 
 - Milestone 4: `run_inline` and `run_inline_with` manage a live footer on the
   normal screen. `Effects::commit` sends completed lines to shell scrollback.

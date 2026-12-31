@@ -1,27 +1,31 @@
 //! Offline agent chat. Run with --headless for a deterministic keyboard script.
 //! The simulated tool only returns an in-memory patch.
 
+#[path = "agent_chat/screen.rs"]
+mod screen;
+
+use std::collections::VecDeque;
 use std::io;
 #[cfg(feature = "crossterm")]
 use std::io::IsTerminal;
 use std::time::Duration;
 
 use jilva::{
-    AgentCard, App, Approval, Constraint, Context, Decision, Driven, Effects, Event, InputEvent,
-    KeyEvent, Model, Outcome, OutputCommand, Prompt, PromptAction, Reply, SemanticToken,
-    SpecialKey, TestDoubleBackend, Transcript, View, write_plain,
+    AgentCard, App, Approval, Context, Decision, Driven, Effects, Event, InputEvent, KeyEvent,
+    Model, Outcome, OutputCommand, Prompt, PromptAction, Reply, SpecialKey, TestDoubleBackend,
+    Transcript, View, write_plain,
 };
 
-const ROWS: u16 = 7;
+const ROWS: u16 = 8;
+const HISTORY_LIMIT: usize = 128;
 const CHUNKS: &[&str] = &[
     "# Greet",
-    "ing\n- Start with ",
-    "a name.\n",
-    "- Keep the default ",
-    "for empty input.\n",
-    "> The preview runs offline.",
+    "ing\nI’ll prepare ",
+    "a personal greeting ",
+    "for greeting.txt.\n",
+    "- Format the message in Rust.\n",
+    "- Preview the change before keeping it.",
 ];
-const PATCH: &str = "--- greeting.txt\n+++ greeting.txt\n@@ -1 +1 @@\n-Hello!\n+Hello, Ada!";
 
 #[derive(Default)]
 enum Phase {
@@ -41,9 +45,55 @@ struct Chat {
     prompt: Prompt,
     phase: Phase,
     rejected: bool,
+    inline: bool,
+    light: bool,
+    history: VecDeque<AgentCard>,
+    scroll: usize,
+    name: String,
+    file: String,
 }
 
 impl Chat {
+    fn new(inline: bool) -> Self {
+        Self {
+            inline,
+            file: "Hello!".into(),
+            ..Self::default()
+        }
+    }
+
+    fn record(&mut self, card: AgentCard, effects: &mut Effects) {
+        if self.inline {
+            effects.commit(&card.plain_text());
+        } else {
+            self.history.push_back(card);
+            if self.history.len() > HISTORY_LIMIT {
+                self.history.pop_front();
+            }
+            self.scroll = 0;
+        }
+    }
+
+    fn status(&mut self, text: &str, effects: &mut Effects) {
+        if self.inline {
+            effects.commit(text);
+        } else {
+            self.record(AgentCard::markdown(&format!("> {text}")), effects);
+        }
+    }
+
+    fn greeting(&self) -> String {
+        format!("Hello, {}!", self.name)
+    }
+
+    fn patch(&self) -> String {
+        format!(
+            "--- greeting.txt\n+++ greeting.txt\n@@ -1 +1 @@\n-{}\n+{}",
+            self.file,
+            self.greeting()
+        )
+    }
+
     fn tool() -> AgentCard {
         AgentCard::tool("preview_patch", "greeting.txt · simulated")
     }
@@ -63,14 +113,19 @@ impl Chat {
                 )
             }
             Phase::Streaming { reply, .. } => {
-                effects.commit(&AgentCard::markdown(reply.text()).plain_text());
-                let code =
-                    AgentCard::code("Rust", "let name = \"Ada\";\nprintln!(\"Hello, {name}!\");");
+                self.record(AgentCard::markdown(reply.text()), effects);
+                let source = format!(
+                    "let name = {:?};\nprintln!(\"Hello, {{name}}!\");",
+                    self.name
+                );
+                let code = AgentCard::code("Rust", &source);
                 (Phase::Code(code), 1100)
             }
             Phase::Code(code) => {
-                effects.commit(&code.plain_text());
-                effects.commit(&Self::tool().plain_text());
+                self.record(code, effects);
+                if self.inline {
+                    self.record(Self::tool(), effects);
+                }
                 self.phase = Phase::Approval(Approval::new("Preview the change to greeting.txt?"));
                 return Ok(Outcome::layout());
             }
@@ -92,9 +147,28 @@ impl Model for Chat {
         if let Event::Wakeup(now) = event {
             return self.advance(now, effects);
         }
+        if let Some(key) = event.key() {
+            if key.is_ctrl("t") {
+                self.light = !self.light;
+                effects.set_theme(screen::theme(self.light));
+                return Ok(Outcome::repaint());
+            }
+            if !self.inline
+                && (key.is_special(SpecialKey::PageUp) || key.is_special(SpecialKey::PageDown))
+            {
+                self.scroll = if key.is_special(SpecialKey::PageUp) {
+                    (self.scroll + 1).min(self.history.len().saturating_sub(1))
+                } else {
+                    self.scroll.saturating_sub(1)
+                };
+                return Ok(Outcome::repaint());
+            }
+        }
         match &self.phase {
             Phase::Editing => {
-                let action = self.prompt.handle(&event, effects.size().0);
+                let action = self
+                    .prompt
+                    .handle(&event, self.composer_width(effects.size()));
                 if action == PromptAction::Ignored {
                     return Ok(Outcome::Ignored);
                 }
@@ -103,7 +177,22 @@ impl Model for Chat {
                     if text.trim().is_empty() {
                         self.rejected = true;
                     } else {
-                        effects.commit(&format!("> {text}"));
+                        let mut words = text.split_whitespace();
+                        self.name = match (words.next(), words.next()) {
+                            (Some(verb), Some(name))
+                                if verb.eq_ignore_ascii_case("greet")
+                                    && name.chars().count() <= 24 =>
+                            {
+                                name
+                            }
+                            _ => "friend",
+                        }
+                        .to_owned();
+                        if self.inline {
+                            effects.commit(&format!("> {text}"));
+                        } else {
+                            self.record(AgentCard::message("You", &text), effects);
+                        }
                         self.phase = Phase::Streaming {
                             reply: Reply::new(4096),
                             next: 0,
@@ -116,14 +205,17 @@ impl Model for Chat {
                 let Some(decision) = approval.handle(&event) else {
                     return Ok(Outcome::Ignored);
                 };
+                if !self.inline {
+                    self.record(Self::tool(), effects);
+                }
                 match decision {
                     Decision::Decline => {
-                        effects.commit("Declined");
+                        self.status("Declined", effects);
                         self.phase = Phase::Editing;
                     }
                     Decision::Approve => {
-                        effects.commit("Approved");
-                        self.phase = Phase::Preview(AgentCard::diff(PATCH));
+                        self.status("Approved", effects);
+                        self.phase = Phase::Preview(AgentCard::diff(&self.patch()));
                     }
                 }
             }
@@ -132,7 +224,8 @@ impl Model for Chat {
                     .key()
                     .is_some_and(|key| key.is_special(SpecialKey::Enter)) =>
             {
-                effects.commit(&diff.plain_text());
+                self.record(diff.clone(), effects);
+                self.file = self.greeting();
                 self.phase = Phase::Editing;
             }
             _ if event
@@ -140,7 +233,7 @@ impl Model for Chat {
                 .is_some_and(|key| key.is_special(SpecialKey::Escape)) =>
             {
                 effects.cancel_wakeup();
-                effects.commit("Cancelled");
+                self.status("Cancelled", effects);
                 self.phase = Phase::Editing;
             }
             _ => return Ok(Outcome::Ignored),
@@ -149,46 +242,7 @@ impl Model for Chat {
     }
 
     fn view(&self, cx: &Context) -> jilva::Result<View> {
-        let (width, height) = cx.size();
-        let (body, hint) = match &self.phase {
-            Phase::Editing => {
-                let hint = if self.rejected {
-                    "Enter a valid request · Ctrl+S send · Ctrl+C quit"
-                } else if width < 32 {
-                    "Ctrl+S send · Ctrl+C quit"
-                } else {
-                    "Ask for a greeting · Ctrl+S send · Ctrl+C quit"
-                };
-                (
-                    self.prompt.view(cx, width, height.saturating_sub(1).max(1)),
-                    hint,
-                )
-            }
-            Phase::Streaming { reply, .. } => (
-                AgentCard::markdown(reply.text()).view(cx),
-                "Esc cancel · Ctrl+C quit",
-            ),
-            Phase::Code(card) => (card.view(cx), "Esc cancel · Ctrl+C quit"),
-            Phase::Preview(card) => (card.view(cx), "Enter keep · Esc cancel · Ctrl+C quit"),
-            Phase::Approval(approval) if height >= 5 && width >= 32 => (
-                View::column([
-                    (Constraint::Length(2), approval.view(cx)),
-                    (Constraint::Fill(1), Self::tool().view(cx)),
-                ]),
-                "Ctrl+C quit",
-            ),
-            Phase::Approval(approval) => (approval.view(cx), "Ctrl+C quit"),
-        };
-        if height == 1 && !matches!(self.phase, Phase::Editing | Phase::Approval(_)) {
-            return Ok(View::styled_text(hint, cx.style(SemanticToken::Muted)));
-        }
-        Ok(View::column([
-            (Constraint::Fill(1), body),
-            (
-                Constraint::Length(u16::from(height > 1)),
-                View::styled_text(hint, cx.style(SemanticToken::Muted)),
-            ),
-        ]))
+        Ok(self.screen(cx))
     }
 }
 
@@ -201,12 +255,16 @@ struct Script {
 
 impl Script {
     fn new() -> jilva::Result<Self> {
-        let mut app = App::new(Chat::default());
+        Self::with_mode(true, (64, ROWS))
+    }
+
+    fn with_mode(inline: bool, size: (u16, u16)) -> jilva::Result<Self> {
+        let mut app = App::new(Chat::new(inline)).with_theme(screen::theme(false));
         let mut profile = TestDoubleBackend::full_profile();
-        profile.screen = jilva::ScreenProfile::new(false, true)
-            .with_size(64, ROWS)
+        profile.screen = jilva::ScreenProfile::new(!inline, true)
+            .with_size(size.0, size.1)
             .expect("positive script dimensions");
-        app.start(&profile, (64, ROWS), Duration::ZERO)?;
+        app.start(&profile, size, Duration::ZERO)?;
         Ok(Self {
             app,
             now: Duration::ZERO,
@@ -261,7 +319,17 @@ fn main() -> jilva::Result<()> {
     let headless = std::env::args().any(|arg| arg == "--headless");
     #[cfg(feature = "crossterm")]
     if !headless && io::stdout().is_terminal() {
-        jilva::run_inline(App::new(Chat::default()), ROWS)?;
+        let inline = std::env::args().any(|arg| arg == "--inline");
+        let app = App::new(Chat::new(inline)).with_theme(screen::theme(false));
+        if inline {
+            jilva::run_inline(app, ROWS)?;
+        } else {
+            let mut backend = jilva::CrosstermBackend::with_options(jilva::BackendOptions {
+                bracketed_paste: true,
+                ..Default::default()
+            });
+            jilva::run_with(&mut backend, app)?;
+        }
         return Ok(());
     }
     let transcript = Script::run(headless)?;
@@ -273,6 +341,106 @@ fn main() -> jilva::Result<()> {
 mod tests {
     use super::*;
 
+    fn frame(script: &Script, size: (u16, u16)) -> jilva::Buffer {
+        let caps = TestDoubleBackend::full_profile();
+        let cx = Context::new(size, caps, script.now).with_theme(script.app.theme().clone());
+        let mut renderer = jilva::Renderer::new(size.0, size.1);
+        let _ = renderer.render(&script.app.model().view(&cx).unwrap(), &caps);
+        renderer.front_buffer().clone()
+    }
+
+    #[test]
+    fn full_screen_preserves_cards_and_shows_one_approval() {
+        let size = (196, 52);
+        let mut script = Script::with_mode(false, size).unwrap();
+        let start = frame(&script, size).text_rows().join("\n");
+        assert!(start.contains("Ask for a greeting"));
+        assert!(start.contains("Ctrl+S Send"));
+        script.submit().unwrap();
+        script.drain().unwrap();
+        let screen = frame(&script, size);
+        let text = screen.text_rows().join("\n");
+        assert!(text.contains("Greet Ada"));
+        assert!(text.contains("Code · Rust"));
+        assert_eq!(text.matches("preview_patch").count(), 1);
+        assert!(text.contains("Preview") && text.contains("Decline"));
+        assert_eq!(script.transcript.byte_len(), 0);
+        script.input(TestDoubleBackend::key('y')).unwrap();
+        let preview = frame(&script, size).text_rows().join("\n");
+        assert!(preview.contains("+Hello, Ada!"));
+        assert_eq!(script.app.model().file, "Hello!");
+        script.input(TestDoubleBackend::enter_key()).unwrap();
+        assert_eq!(script.app.model().file, "Hello, Ada!");
+        assert!(
+            frame(&script, size)
+                .text_rows()
+                .join("\n")
+                .contains("Message")
+        );
+    }
+
+    #[test]
+    fn inline_request_is_printed_once_above_the_approval() {
+        let mut script = Script::new().unwrap();
+        script.submit().unwrap();
+        script.drain().unwrap();
+        let live = frame(&script, (64, ROWS)).text_rows().join("\n");
+        assert!(live.contains("Approval"));
+        assert!(!live.contains("preview_patch"));
+        assert_eq!(
+            script
+                .transcript
+                .lines()
+                .filter(|line| line.contains("preview_patch"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn theme_switch_and_chat_history_preserve_the_draft() {
+        let size = (100, 26);
+        let mut script = Script::with_mode(false, size).unwrap();
+        script.submit().unwrap();
+        script.drain().unwrap();
+        script.input(TestDoubleBackend::enter_key()).unwrap();
+        script.input(InputEvent::Paste("Greet Lin".into())).unwrap();
+        let before = frame(&script, size);
+        script
+            .input(InputEvent::Key(KeyEvent::decode_legacy_byte(20).unwrap()))
+            .unwrap();
+        let after = frame(&script, size);
+        assert_ne!(
+            before.get(0, 0).unwrap().attrs(),
+            after.get(0, 0).unwrap().attrs()
+        );
+        assert_eq!(before.text_rows(), after.text_rows());
+        for key in [SpecialKey::PageUp, SpecialKey::PageDown] {
+            script
+                .input(InputEvent::Key(KeyEvent::special(
+                    key,
+                    jilva::KeyModifiers::NONE,
+                    jilva::KeyEncoding::Legacy,
+                )))
+                .unwrap();
+            assert_eq!(script.app.model().prompt.text(), "Greet Lin");
+        }
+        assert_eq!(script.app.model().scroll, 0);
+    }
+
+    #[test]
+    fn narrow_layout_keeps_actions_visible_through_resize() {
+        let mut script = Script::with_mode(false, (80, 24)).unwrap();
+        script.submit().unwrap();
+        script.drain().unwrap();
+        for (cols, rows) in [(36, 12), (24, 6), (12, 2), (1, 1)] {
+            script.input(InputEvent::Resize { cols, rows }).unwrap();
+            let text = frame(&script, (cols, rows)).text_rows().join("\n");
+            assert!(text.contains(['Y', 'y']));
+            assert!(matches!(script.app.model().phase, Phase::Approval(_)));
+        }
+    }
+
     #[test]
     fn headless_script_only_previews_after_approval() {
         let pending = Script::run(false).unwrap();
@@ -280,11 +448,13 @@ mod tests {
         let before = pending.lines().collect::<Vec<_>>().join("\n");
         assert_eq!(
             before,
-            "> Greet Ada\nGreeting\n• Start with a name.\n• Keep the default for empty input.\n│ The preview runs offline.\nCode · Rust\nlet name = \"Ada\";\nprintln!(\"Hello, {name}!\");\nTool · preview_patch\ngreeting.txt · simulated\n"
+            "> Greet Ada\nGreeting\nI’ll prepare a personal greeting for greeting.txt.\n• Format the message in Rust.\n• Preview the change before keeping it.\nCode · Rust\nlet name = \"Ada\";\nprintln!(\"Hello, {name}!\");\nTool · preview_patch\ngreeting.txt · simulated\n"
         );
         assert_eq!(
             approved.lines().collect::<Vec<_>>().join("\n"),
-            format!("{before}Approved\nDiff\n{PATCH}\n")
+            format!(
+                "{before}Approved\nDiff\n--- greeting.txt\n+++ greeting.txt\n@@ -1 +1 @@\n-Hello!\n+Hello, Ada!\n"
+            )
         );
     }
 

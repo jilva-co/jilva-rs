@@ -61,13 +61,15 @@ cargo run -p jilva --example streaming --locked -- --inline
 cargo run -p jilva --example streaming --locked > transcript.txt
 ```
 
-Try the [offline agent chat](examples/agent_chat.rs) for a scripted greeting,
-code sample and simulated patch preview. Type a request and press Ctrl+S.
-Esc cancels a stream. At the approval prompt, press `y` to preview the diff
-or Enter to decline. Enter keeps a preview in scrollback. Ctrl+C quits.
+Try the [offline agent chat](examples/agent_chat.rs) in a full-screen terminal.
+Type `Greet Ada` and press Ctrl+S. Press `y` to preview the patch or Enter
+to decline. Enter keeps the preview in the session. Ctrl+T switches themes,
+Page Up/Down browse earlier cards, Esc cancels and Ctrl+C quits.
+Use `--inline` for shell scrollback.
 
 ```sh
 cargo run -p jilva --example agent_chat --locked
+cargo run -p jilva --example agent_chat --locked -- --inline
 cargo run -p jilva --example agent_chat --locked -- --headless
 ```
 
