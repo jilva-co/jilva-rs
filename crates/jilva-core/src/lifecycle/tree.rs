@@ -54,12 +54,14 @@ pub(crate) struct Dispatched {
     pub(crate) quit: bool,
     pub(crate) theme: Option<Theme>,
     pub(crate) wakeup: Option<Wakeup>,
+    pub(crate) commits: Vec<crate::OutputCommand>,
 }
 
 impl Dispatched {
     fn merge(&mut self, delivered: Delivered) {
         self.change = self.change.max(delivered.change);
         self.quit |= delivered.quit;
+        self.commits.extend(delivered.commits);
         self.consumed |= delivered.outcome.is_consumed();
         if delivered.wakeup.is_some() {
             self.wakeup = delivered.wakeup;
@@ -177,6 +179,7 @@ impl Tree {
             quit: false,
             theme: None,
             wakeup: None,
+            commits: Vec::new(),
         };
         let Some(focus) = self.focus.clone() else {
             return Ok(result);
@@ -213,6 +216,7 @@ impl Tree {
             quit: false,
             theme: None,
             wakeup: None,
+            commits: Vec::new(),
         };
         let targets: Vec<(SlotId, bool)> = self
             .mounted

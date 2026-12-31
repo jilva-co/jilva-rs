@@ -1,6 +1,6 @@
 # Jilva project guide
 
-Updated **2026-12-31** for streaming text, cached reflow and the multiline prompt. This is the single maintained
+Updated **2026-12-31** for managed inline mode, shell scrollback and redirected output. This is the single maintained
 design and planning document. [Quick start](../README.md#try-it) ·
 [Architecture](#architecture) · [Comparison](#framework-comparison) ·
 [Plan](#development-plan) · [Decisions](#design-decisions).
@@ -9,11 +9,11 @@ design and planning document. [Quick start](../README.md#try-it) ·
 
 | Area | Working now | Missing |
 | --- | --- | --- |
-| [Terminal](../crates/jilva-terminal/src/backend.rs) | Optional Crossterm, typed input/output, cleanup, capability snapshots, fault-injecting test backend | Managed inline viewport and shell scrollback |
+| [Terminal](../crates/jilva-terminal/src/backend.rs) | Optional Crossterm, typed input/output, cleanup, capability snapshots, fault-injecting test backend, inline footer, shell scrollback and plain text | Session recording and replay |
 | [Renderer](../crates/jilva-core/src/renderer.rs) | Grapheme cells, wide-glyph repair, clipping, diff, explicit damage regions, colour degradation | Runtime-generated damage; `Renderer::render` still paints and compares the whole viewport |
 | [Layout and views](../crates/jilva-core/src/view.rs) | Flex rows/columns, constraints, spans, opt-in grapheme-safe wrapping, overlays, axis padding, borders, gradients | General container measurement, language-specific line breaking, grid |
 | [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups and cancellation | Session recording and replay |
-| [Streaming text](../crates/jilva-core/src/transcript.rs) | Text height measurement, bounded transcript, cached reflow, anchored scrolling, [multiline prompt](../crates/jilva-core/src/prompt.rs) | Inline terminal output and reusable agent cards |
+| [Streaming text](../crates/jilva-core/src/transcript.rs) | Text height measurement, bounded transcript, cached reflow, anchored scrolling, [multiline prompt](../crates/jilva-core/src/prompt.rs) | Reusable agent cards |
 | [Components](../crates/jilva-core/src/component.rs) | Framework-owned slots, keys, cleanup, Tab focus, bubbling | Parent messages, focus events/scopes, mouse hit-testing; configurations are boxed per description |
 | [Style](../crates/jilva-core/src/style.rs) | 14 semantic roles, dark/light themes, partial overrides, extensions, composed states, cached tier resolution, runtime switching | Configurable overlay definitions, theme-file adapters |
 | [Motion](../crates/jilva-core/src/motion.rs) | Easing, retargetable transitions, injected time, reduced-motion sampling | Automatic component and theme animation |
@@ -124,7 +124,29 @@ Capabilities have independent colour/input/screen versions; consumers compare
 their relevant domains. Detection is cached, conservative, and overrideable.
 Unknown colour evidence defaults to ANSI16; any present `NO_COLOR`, including
 empty or `0`, selects mono. Optional input modes require explicit support/options.
-The real backend requires a TTY; a future plain-output adapter is separate work.
+### Inline mode and redirected output
+
+Use `run_inline(app, 4)` for a live footer up to four rows high. The
+interactive path needs terminal input, terminal output and cursor position
+reports. It uses the normal screen and reserves rows below the shell prompt.
+The app sees the footer dimensions, including after a resize. `run_inline_with`
+accepts an explicit backend for tests or custom terminal options.
+
+Call `effects.commit(text)` from an update when a line or multiline block
+is complete. A trailing newline finishes the last line. Empty lines survive
+and terminal control characters are removed. Commits precede the next footer
+frame in update order, including on quit. The terminal wraps the committed
+text and owns its scrollback. Keep drafts in the view and let the driver own
+stdout. A resize repositions the footer using the parked cursor. Cleanup
+clears its rows and restores terminal modes.
+
+When stdout is redirected, `run_inline` uses `run_plain_with`. This adapter
+writes committed lines as UTF-8 with LF endings and skips the live footer.
+It processes the initial frame and immediately ready work until the app
+finishes or would wait. Queue finite input before running it. For a retained
+`Transcript`, `write_plain` writes logical lines with their original line
+breaks. Both writer APIs work without Crossterm. See the
+[inline tests](../tests/inline.rs) and [streaming example](../examples/streaming.rs).
 
 ### Rendering and layout
 
@@ -269,7 +291,7 @@ Rust alpha. General TUIs remain supported; the streaming demo sets priorities.
 ## Development plan
 
 Each milestone is a small sequence of reviewable PRs, in dependency order.
-Milestones 1–3 are implemented. Milestones 4–7 remain planned.
+Milestones 1–4 are implemented. Milestones 5–7 remain planned.
 Visual quality is a release gate: review real renderer frames in dark/light and
 mono at wide/compact sizes, preserve focus/state through resize, and keep the
 primary action and exit visible. New widgets must meet the same baseline.
@@ -284,8 +306,8 @@ primary action and exit visible. New widgets must meet the same baseline.
 | 6 | Opt-in recording/replay adapter and regression helper | Versioned initial state fixture + capabilities, dimensions, theme, width-policy/build identity, time, ordered input/messages/completions; replay runs no live effects; two replays match frames; report first mismatching event/cell |
 | 7 | Alpha completion, measured performance, external use | Text/list/table/input/tabs/status bar and accepted grid scope; tested examples/package; platform/terminal evidence; two independently written downstream apps; migration notes and declared MSRV policy |
 
-Next: milestone 4, managed inline mode and plain transcript output.
-Grow the scripted streaming example through milestones 4–6.
+Milestone 5 adds the offline agent chat example and reusable streaming components.
+Grow the scripted streaming example through milestones 5–6.
 Parent-message routing and focus scopes belong with interactive widgets;
 explicitly design them before approval dialogs. Generic grid and additional
 widgets may proceed after transcript prerequisites, but remain alpha gates.

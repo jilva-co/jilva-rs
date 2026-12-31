@@ -38,6 +38,6 @@ pub use capabilities::{
 #[cfg(feature = "crossterm")]
 pub use crossterm_backend::{BackendOptions, CrosstermBackend, decode_event};
 #[cfg(feature = "crossterm")]
-pub use driver::run;
-pub use driver::run_with;
+pub use driver::{run, run_inline};
+pub use driver::{run_inline_with, run_plain_with, run_with, write_plain};
 pub use test_double::TestDoubleBackend;

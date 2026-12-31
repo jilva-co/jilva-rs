@@ -193,6 +193,7 @@ pub fn describe_command(command: &OutputCommand) -> String {
     match command {
         OutputCommand::MoveTo { x, y } => format!("move({x},{y})"),
         OutputCommand::PrintSegment { text } => format!("print({text:?})"),
+        OutputCommand::CommitLine { text } => format!("commit({text:?})"),
         OutputCommand::SetAttributes(attrs) => describe_attributes(attrs),
         OutputCommand::ResetAttributes => "reset".to_string(),
         OutputCommand::HideCursor => "hide-cursor".to_string(),
@@ -287,6 +288,8 @@ pub struct TestDoubleBackend {
     modes: SessionModes,
     /// Current terminal size in cells (columns, rows).
     size: (u16, u16),
+    /// Requested footer height for a managed inline session.
+    inline_rows: Option<u16>,
     /// Ordered record of `enter`/`leave` calls for assertions (kept shape).
     log: Vec<String>,
     /// Ordered record of every mutating call with outcomes.
@@ -359,6 +362,7 @@ impl TestDoubleBackend {
             snapshot,
             modes: SessionModes::default(),
             size: (80, 24),
+            inline_rows: None,
             log: Vec::new(),
             call_log: Vec::new(),
             script: VecDeque::new(),
@@ -1022,7 +1026,7 @@ impl TestDoubleBackend {
 
     fn set_up_modes(&mut self) {
         self.modes = SessionModes {
-            alternate_screen: self.profile.screen.alternate_screen,
+            alternate_screen: self.inline_rows.is_none() && self.profile.screen.alternate_screen,
             raw: true,
             mouse: self.profile.input.mouse,
             focus: self.profile.input.focus_events,
@@ -1075,6 +1079,7 @@ impl TestDoubleBackend {
         // Cleanup can restore only some modes before an I/O failure. The
         // terminal is no longer usable; dirty flags track retry ownership.
         self.entered = false;
+        self.inline_rows = None;
         let failure = self.take_matching(FailOp::Leave, self.leave_calls);
         if let Some(kind) = self.restore_modes("restore", failure) {
             self.call_log.push(format!("leave:failed({kind:?})"));
@@ -1155,7 +1160,11 @@ impl Backend for TestDoubleBackend {
         }
         self.set_up_modes();
         let mut fresh = self.profile;
-        if let Some(screen) = fresh.screen.with_size(self.size.0, self.size.1) {
+        fresh.screen.alternate_screen = self.modes.alternate_screen;
+        let rows = self
+            .inline_rows
+            .map_or(self.size.1, |limit| self.size.1.min(limit));
+        if let Some(screen) = fresh.screen.with_size(self.size.0, rows) {
             fresh.screen = screen;
         }
         let id = self.snapshot.snapshot_id.saturating_add(1);
@@ -1176,6 +1185,24 @@ impl Backend for TestDoubleBackend {
         self.log.push("enter".to_string());
         self.call_log.push("enter".to_string());
         Ok(())
+    }
+
+    fn enter_inline(&mut self, max_rows: u16) -> io::Result<()> {
+        if max_rows == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "footer height must be positive",
+            ));
+        }
+        if self.entered {
+            return self.enter();
+        }
+        self.inline_rows = Some(max_rows);
+        let result = self.enter();
+        if result.is_err() {
+            self.inline_rows = None;
+        }
+        result
     }
 
     /// Restores the terminal, undoing everything [`Backend::enter`] did.
@@ -1208,7 +1235,7 @@ impl Backend for TestDoubleBackend {
                 "test-double: size: degenerate size (width and height must be non-zero)",
             ));
         }
-        Ok((cols, rows))
+        Ok((cols, self.inline_rows.map_or(rows, |limit| rows.min(limit))))
     }
 
     /// Returns whether any input source unit is ready after staged promotion.
@@ -1296,9 +1323,12 @@ impl Backend for TestDoubleBackend {
                     self.call_log
                         .push("read→skipped:degenerate-resize".to_string());
                 }
-                ScriptUnit::Event(event) => {
-                    if let InputEvent::Resize { cols, rows } = &event {
+                ScriptUnit::Event(mut event) => {
+                    if let InputEvent::Resize { cols, rows } = &mut event {
                         self.size = (*cols, *rows);
+                        if let Some(limit) = self.inline_rows {
+                            *rows = (*rows).min(limit);
+                        }
                         if let Some(snapshot) = self.snapshot.resized(*cols, *rows) {
                             self.snapshot = snapshot;
                         }
@@ -1333,15 +1363,18 @@ impl Backend for TestDoubleBackend {
             self.call_log.push(format!("submit:failed({kind:?})"));
             return Err(injected("submit", kind));
         }
-        for command in commands {
-            if let Err(error) = command.validate_for_size(self.size.0, self.size.1) {
-                self.call_log
-                    .push("submit:rejected(invalid-command)".to_string());
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("test-double: submit: {error}"),
-                ));
-            }
+        if let Err(error) = crate::backend::validate_batch(
+            &self.buffer,
+            commands,
+            self.size()?,
+            self.inline_rows.is_some(),
+        ) {
+            self.call_log
+                .push("submit:rejected(invalid-command)".to_string());
+            return Err(io::Error::new(
+                error.kind(),
+                format!("test-double: submit: {error}"),
+            ));
         }
         self.buffer.extend_from_slice(commands);
         self.call_log.push(format!("submit×{}", commands.len()));
@@ -1371,15 +1404,15 @@ impl Backend for TestDoubleBackend {
             self.call_log.push(format!("flush:failed({kind:?})"));
             return Err(injected("flush", kind));
         }
-        for command in &batch {
-            if let Err(error) = command.validate_for_size(self.size.0, self.size.1) {
-                self.call_log
-                    .push("flush:rejected(invalid-command)".to_string());
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!("test-double: flush: {error}"),
-                ));
-            }
+        if let Err(error) =
+            crate::backend::validate_batch(&[], &batch, self.size()?, self.inline_rows.is_some())
+        {
+            self.call_log
+                .push("flush:rejected(invalid-command)".to_string());
+            return Err(io::Error::new(
+                error.kind(),
+                format!("test-double: flush: {error}"),
+            ));
         }
         self.call_log
             .push(format!("flush:committed×{}", batch.len()));

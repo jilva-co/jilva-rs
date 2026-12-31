@@ -7,9 +7,10 @@
 //! paint all stay in `jilva-core`:
 //! the `D: Driven` parameter is opaque here and never inspected.
 
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-use jilva_core::{Driven, OutputCommand, Result};
+use jilva_core::{Driven, OutputCommand, Result, TerminalCapabilities, Transcript};
 
 use crate::backend::Backend;
 
@@ -88,8 +89,126 @@ pub fn run<D: Driven>(app: D) -> Result<D> {
 ///
 /// Returns the first error from `enter`, the app, or the I/O loop; then any
 /// error from restoring the terminal.
-pub fn run_with<D: Driven, B: Backend + ?Sized>(backend: &mut B, mut app: D) -> Result<D> {
-    if let Err(error) = backend.enter() {
+pub fn run_with<D: Driven, B: Backend + ?Sized>(backend: &mut B, app: D) -> Result<D> {
+    drive(backend, app, None)
+}
+
+/// Runs a live footer on the normal screen, committing completed lines
+/// above it. Redirected stdout uses [run_plain_with] without entering a
+/// terminal session. The default interactive backend requests bracketed paste.
+///
+/// # Errors
+///
+/// Returns setup, application, output or cleanup errors. A zero footer
+/// height is invalid.
+#[cfg(feature = "crossterm")]
+pub fn run_inline<D: Driven>(app: D, max_rows: u16) -> Result<D> {
+    use std::io::IsTerminal;
+    let stdout = io::stdout();
+    if !stdout.is_terminal() {
+        return run_plain_with(&mut stdout.lock(), app, max_rows);
+    }
+    let mut backend = crate::CrosstermBackend::with_options(crate::BackendOptions {
+        alternate_screen: false,
+        bracketed_paste: true,
+        ..Default::default()
+    });
+    run_inline_with(&mut backend, app, max_rows)
+}
+
+/// Runs an inline session on an explicit backend. The application sees the
+/// live footer dimensions, never the entire physical screen.
+///
+/// # Errors
+///
+/// Returns an error for an unsupported backend, zero rows, or any session
+/// failure. As with [run_with], cleanup is attempted on panic unwind.
+pub fn run_inline_with<D: Driven, B: Backend + ?Sized>(
+    backend: &mut B,
+    app: D,
+    max_rows: u16,
+) -> Result<D> {
+    if max_rows == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "footer height must be positive",
+        )
+        .into());
+    }
+    drive(backend, app, Some(max_rows))
+}
+
+/// Writes a retained transcript as plain UTF-8, preserving logical line
+/// breaks and omitting terminal controls. No viewport, wrapping or ANSI
+/// styling is applied. Does not append a newline to an unfinished line.
+///
+/// # Errors
+///
+/// Propagates write and flush failures without retrying a partial record.
+pub fn write_plain(writer: &mut (impl Write + ?Sized), transcript: &Transcript) -> io::Result<()> {
+    for (index, line) in transcript.lines().enumerate() {
+        if index != 0 {
+            writer.write_all(b"\n")?;
+        }
+        let text: String = line.chars().filter(|ch| !ch.is_control()).collect();
+        writer.write_all(text.as_bytes())?;
+    }
+    writer.flush()
+}
+
+/// Processes the initial frame and immediately ready batches with no
+/// terminal input, clock waits or control sequences. Only committed lines
+/// are written. Producers should queue a finite script before calling this
+/// adapter. It returns the app when it finishes or would need to wait.
+///
+/// # Errors
+///
+/// Returns errors from the app, invalid committed text or the writer.
+pub fn run_plain_with<D: Driven>(
+    writer: &mut (impl Write + ?Sized),
+    mut app: D,
+    max_rows: u16,
+) -> Result<D> {
+    if max_rows == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "footer height must be positive",
+        )
+        .into());
+    }
+    let mut caps = TerminalCapabilities::conservative(0);
+    caps.color = jilva_core::ColorProfile::mono_no_color();
+    caps.screen = jilva_core::ScreenProfile::conservative()
+        .with_size(80, max_rows)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid output dimensions"))?;
+    let mut frame = app.start(&caps, (80, max_rows), Duration::ZERO)?;
+    loop {
+        crate::backend::validate_batch(&[], &frame, (80, max_rows), true)?;
+        for command in &frame {
+            if let OutputCommand::CommitLine { text } = command {
+                writer.write_all(text.as_bytes())?;
+                writer.write_all(b"\n")?;
+            }
+        }
+        if app.is_finished() || app.poll_timeout(Duration::ZERO) != Some(Duration::ZERO) {
+            break;
+        }
+        frame = app.handle_pending(Duration::ZERO)?;
+    }
+    writer.flush()?;
+    Ok(app)
+}
+
+fn drive<D: Driven, B: Backend + ?Sized>(
+    backend: &mut B,
+    mut app: D,
+    inline: Option<u16>,
+) -> Result<D> {
+    let entered = match inline {
+        Some(rows) => backend.enter_inline(rows),
+        None => backend.enter(),
+    };
+    if let Err(error) = entered {
         // A failed rollback keeps pending cleanup; `leave` retries it.
         let _ = backend.leave();
         return Err(error.into());

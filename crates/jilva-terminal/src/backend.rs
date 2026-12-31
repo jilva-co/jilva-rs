@@ -66,6 +66,20 @@ pub trait Backend {
     /// cleanup state for a later `leave` or Drop attempt.
     fn enter(&mut self) -> io::Result<()>;
 
+    /// Starts a managed inline session with a footer at most this many
+    /// rows high. The driver sees footer-relative geometry. A backend that
+    /// does not support inline sessions must fail before changing modes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for zero rows, unsupported modes or failed setup.
+    fn enter_inline(&mut self, _max_rows: u16) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "inline sessions are unsupported",
+        ))
+    }
+
     /// Restores the terminal, undoing everything [`Backend::enter`] did, in
     /// reverse order.
     ///
@@ -122,6 +136,7 @@ pub trait Backend {
     /// Validates the complete batch, then buffers commands in FIFO order
     /// without terminal writes. Invalid text or geometry leaves the existing
     /// pending batch untouched. ESC, C0, DEL and C1 text are rejected.
+    /// Inline commit lines must precede footer drawing in a flush.
     ///
     /// # Errors
     ///
@@ -145,4 +160,30 @@ pub trait Backend {
     /// Never re-probes the terminal. Before enter, returns the backend's
     /// conservative or explicitly injected profile.
     fn capabilities(&self) -> TerminalCapabilities;
+}
+
+/// Check the whole incoming batch before accepting any part of it.
+pub(crate) fn validate_batch(
+    pending: &[OutputCommand],
+    commands: &[OutputCommand],
+    geometry: (u16, u16),
+    inline: bool,
+) -> io::Result<()> {
+    let mut drawing = pending
+        .last()
+        .is_some_and(|command| !matches!(command, OutputCommand::CommitLine { .. }));
+    for command in commands {
+        command.validate_for_size(geometry.0, geometry.1)?;
+        if matches!(command, OutputCommand::CommitLine { .. }) {
+            if !inline || drawing {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "commit lines require inline mode and must precede the footer",
+                ));
+            }
+        } else {
+            drawing = true;
+        }
+    }
+    Ok(())
 }

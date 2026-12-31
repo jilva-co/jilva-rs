@@ -11,12 +11,17 @@ struct Chat {
     transcript: Transcript,
     prompt: Prompt,
     rejected: bool,
+    inline: bool,
+    partial: String,
 }
 
 impl Chat {
     fn regions(&self, (width, height): (u16, u16)) -> (u16, u16, u16) {
         let footer = u16::from(height >= 3);
         let available = height - footer;
+        if self.inline {
+            return (0, available, footer);
+        }
         let prompt = self
             .prompt
             .height(width)
@@ -36,11 +41,21 @@ impl Model for Chat {
         let (width, _) = effects.size();
         match &event {
             Event::Message(chunk) => {
-                self.transcript.append(chunk);
+                if self.inline {
+                    self.partial.push_str(chunk);
+                    if let Some(end) = self.partial.rfind('\n') {
+                        effects.commit(&self.partial[..=end]);
+                        self.partial.drain(..=end);
+                    }
+                } else {
+                    self.transcript.append(chunk);
+                }
                 return Ok(Outcome::repaint());
             }
             Event::Key(key)
-                if key.is_special(SpecialKey::PageUp) || key.is_special(SpecialKey::PageDown) =>
+                if !self.inline
+                    && (key.is_special(SpecialKey::PageUp)
+                        || key.is_special(SpecialKey::PageDown)) =>
             {
                 let height = self.regions(effects.size()).0;
                 let step = isize::try_from(height.saturating_sub(1).max(1)).unwrap_or(isize::MAX);
@@ -60,9 +75,13 @@ impl Model for Chat {
         }
         self.rejected = action == PromptAction::Rejected;
         if let PromptAction::Submitted(text) = action {
-            self.transcript.append("\n> ");
-            self.transcript.append(&text);
-            self.transcript.follow_tail();
+            if self.inline {
+                effects.commit(&format!("> {text}"));
+            } else {
+                self.transcript.append("\n> ");
+                self.transcript.append(&text);
+                self.transcript.follow_tail();
+            }
         }
         Ok(Outcome::layout())
     }
@@ -72,6 +91,8 @@ impl Model for Chat {
         let (transcript, prompt, footer) = self.regions(cx.size());
         let hint = if self.rejected {
             "Edit rejected · check size and control characters"
+        } else if self.inline {
+            "Ctrl+S send · Ctrl+C quit"
         } else if self.transcript.is_following() {
             "Ctrl+S send · PgUp history · Ctrl+C quit"
         } else {
@@ -94,14 +115,21 @@ impl Model for Chat {
     }
 }
 
-fn app() -> jilva::Result<App<Chat>> {
-    let mut app = App::new(Chat::default());
+fn app(inline: bool) -> jilva::Result<App<Chat>> {
+    let mut app = App::new(Chat {
+        inline,
+        ..Chat::default()
+    });
     let sender = app.enable_ingress(8, 1024, String::len)?;
     for chunk in [
         "Streaming transcript\n",
         "Type a multiline ",
         "prompt.\n",
-        "Enter adds a line. Ctrl+P/N recall drafts.",
+        if inline {
+            "Enter adds a line. Ctrl+P/N recall drafts.\n"
+        } else {
+            "Enter adds a line. Ctrl+P/N recall drafts."
+        },
     ] {
         sender
             .try_send(chunk.to_owned())
@@ -130,7 +158,7 @@ fn headless() -> jilva::Result<()> {
         jilva::InputEvent::Key(KeyEvent::decode_legacy_byte(3).expect("Ctrl+C")),
     ]);
     backend.fail_poll_when_exhausted();
-    let chat = run_with(&mut backend, app()?)?.into_model();
+    let chat = run_with(&mut backend, app(false)?)?.into_model();
     assert!(!backend.bracketed_paste_active());
     assert!(chat.transcript.is_following());
     let text = chat.transcript.lines().collect::<Vec<_>>().join("\n");
@@ -151,13 +179,21 @@ fn main() -> jilva::Result<()> {
     }
     #[cfg(feature = "crossterm")]
     {
+        use std::io::IsTerminal;
+        if !std::io::stdout().is_terminal() || std::env::args().any(|arg| arg == "--inline") {
+            jilva::run_inline(app(true)?, 4)?;
+            return Ok(());
+        }
         let mut backend = jilva::CrosstermBackend::with_options(jilva::BackendOptions {
             bracketed_paste: true,
             ..Default::default()
         });
-        run_with(&mut backend, app()?)?;
+        run_with(&mut backend, app(false)?)?;
         Ok(())
     }
     #[cfg(not(feature = "crossterm"))]
-    headless()
+    {
+        jilva::run_plain_with(&mut std::io::stdout().lock(), app(true)?, 4)?;
+        Ok(())
+    }
 }

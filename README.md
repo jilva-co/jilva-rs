@@ -15,7 +15,8 @@ component state, responsive layout, and Unicode text.
 **Unreleased (`0.0.0`).** The terminal backend, renderer, flex layout, app
 runtime, components, and semantic dark/light themes work. Apps can opt into
 bounded external messages and one-shot wakeups. A scrolling transcript and
-multiline prompt are available. Inline scrollback and session recording are planned.
+multiline prompt are available. Inline mode supports shell scrollback and
+plain text on redirected stdout. Session recording is planned.
 
 **[Project guide and development plan](docs/README.md)** — current capabilities,
 architecture, framework comparison, milestones, and design decisions in one file.
@@ -52,6 +53,14 @@ navigate history, Page Up/Down scroll, and Ctrl+C quits.
 cargo run -p jilva --example streaming --locked
 ```
 
+Pass `--inline` to keep a four-row prompt in the shell. Submitted lines
+stay in terminal scrollback. Redirecting stdout writes plain UTF-8 text.
+
+```sh
+cargo run -p jilva --example streaming --locked -- --inline
+cargo run -p jilva --example streaming --locked > transcript.txt
+```
+
 For CI or a shell without an interactive terminal:
 
 ```sh
@@ -81,8 +90,8 @@ Browse [examples](examples/) for rendering, motion, and backend demonstrations;
 ## Direction
 
 Jilva is being developed around agent-style and other streaming CLIs:
-the transcript and multiline prompt are available. Tool output, approvals,
-shell scrollback and replayable bug reports are planned.
+the transcript, multiline prompt and [inline mode](docs/README.md#inline-mode-and-redirected-output)
+are available. Tool output, approvals and replayable bug reports are planned.
 
 For streaming data, [enable ingress](docs/README.md#external-messages-and-wakeups)
 on the app and give the sender to a producer. Use a one-shot deadline to
