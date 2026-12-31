@@ -48,6 +48,11 @@ name = "motion_demo"
 path = "../../examples/motion_demo.rs"
 
 [[example]]
+name = "streaming"
+path = "../../examples/streaming.rs"
+test = true
+
+[[example]]
 name = "themes"
 path = "../../examples/themes.rs"
 test = true
@@ -85,6 +90,10 @@ path = "../../tests/app_runtime.rs"
 [[test]]
 name = "ingress"
 path = "../../tests/ingress.rs"
+
+[[test]]
+name = "streaming"
+path = "../../tests/streaming.rs"
 
 [[test]]
 name = "components"

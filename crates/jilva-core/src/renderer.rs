@@ -33,6 +33,7 @@ mod width;
 pub use buffer::Buffer;
 pub use cell::Cell;
 pub use diff::{Damage, DiffOptions, diff, redraw};
+pub(crate) use width::grapheme_indices;
 pub use width::{cluster_width, graphemes, text_width, truncate_to_width};
 
 use crate::capabilities::{ColorProfile, TerminalCapabilities};

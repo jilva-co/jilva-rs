@@ -7,8 +7,9 @@
 //! (or `run` with the default `crossterm` feature). [`Component`]s placed
 //! with [`View::component`] get framework-owned state and Tab focus.
 //! Semantic [`Theme`]s provide dark/light palettes and [`StyleState`] overlays.
-//! Bounded external messages and scheduled wakeups are opt-in. Grid, widgets,
-//! and recording are planned. See `docs/README.md` for the implementation and design status.
+//! Bounded external messages and scheduled wakeups are opt-in. [Transcript]
+//! and [Prompt] provide scrolling and multiline editing. See `docs/README.md`
+//! for the implementation and design status.
 //!
 //! # A whole app
 //!
@@ -72,11 +73,13 @@ pub use jilva_core::lifecycle::{
 };
 pub use jilva_core::motion::{Easing, Lerp, Transition};
 pub use jilva_core::output::{Ansi16Color, OutputCommand, ResolvedAttributes, ResolvedColor};
+pub use jilva_core::prompt::{Prompt, PromptAction, PromptLimits};
 pub use jilva_core::renderer::{
     Buffer, Cell, Damage, DiffOptions, Renderer, cluster_width, diff, graphemes, redraw,
     text_width, truncate_to_width,
 };
 pub use jilva_core::style::{ResolvedStyle, ResolvedTheme, SemanticToken, StyleState, Theme};
+pub use jilva_core::transcript::{Transcript, TranscriptLimits};
 pub use jilva_core::view::{Backdrop, BorderStyle, Span, View};
 pub use jilva_core::{
     AttrSupport, BackgroundHint, ColorProfile, ColorTier, InputProfile, KeyEncoding, ScreenProfile,

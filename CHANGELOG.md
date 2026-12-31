@@ -33,6 +33,14 @@ a design amendment (see [design decisions](docs/README.md#design-decisions)).
 
 ### Added
 
+- Milestone 3: `Transcript` retains bounded UTF-8 text and caches visual
+  row ranges. It follows the tail or keeps a source anchor across appends,
+  eviction and reflow. Only visible rows become spans.
+- `Prompt` provides grapheme editing, bounded paste and history, multiline
+  input, and a themed caret. `View::text_height` measures text with the same
+  wrapping rules used by painting. `Effects::size` supplies the screen size
+  during updates. See the [streaming example](examples/streaming.rs).
+
 - Milestone 2: opt-in bounded external messages via `App::enable_ingress`
   and `Sender::try_send`. Queue limits cover count and measured payload bytes.
   Full and disconnected results return the message. Cancellation disconnects

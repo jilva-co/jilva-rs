@@ -14,8 +14,8 @@ component state, responsive layout, and Unicode text.
 
 **Unreleased (`0.0.0`).** The terminal backend, renderer, flex layout, app
 runtime, components, and semantic dark/light themes work. Apps can opt into
-bounded external messages and one-shot wakeups. Ready-made widgets, inline
-scrollback, and session recording are planned.
+bounded external messages and one-shot wakeups. A scrolling transcript and
+multiline prompt are available. Inline scrollback and session recording are planned.
 
 **[Project guide and development plan](docs/README.md)** — current capabilities,
 architecture, framework comparison, milestones, and design decisions in one file.
@@ -44,9 +44,18 @@ cargo run -p jilva --example counters --locked
 cargo run -p jilva --example counter --locked
 ```
 
+Try the [streaming example](examples/streaming.rs) with a bounded transcript
+and multiline editor. Enter inserts a newline, Ctrl+S submits, Ctrl+P/N
+navigate history, Page Up/Down scroll, and Ctrl+C quits.
+
+```sh
+cargo run -p jilva --example streaming --locked
+```
+
 For CI or a shell without an interactive terminal:
 
 ```sh
+cargo run -p jilva --no-default-features --example streaming --locked -- --headless
 cargo run -p jilva --no-default-features --example headless_demo --locked
 cargo run -p jilva --no-default-features --example view_demo --locked
 cargo run -p jilva --no-default-features --example themes --locked -- --headless
@@ -72,9 +81,8 @@ Browse [examples](examples/) for rendering, motion, and backend demonstrations;
 ## Direction
 
 Jilva is being developed around agent-style and other streaming CLIs:
-a transcript, a multiline prompt, tool output, and an approval interaction.
-The planned experience combines calm defaults, shell scrollback, and replayable
-bug reports; these higher-level features are still to be built.
+the transcript and multiline prompt are available. Tool output, approvals,
+shell scrollback and replayable bug reports are planned.
 
 For streaming data, [enable ingress](docs/README.md#external-messages-and-wakeups)
 on the app and give the sender to a producer. Use a one-shot deadline to
