@@ -93,8 +93,8 @@ pub use jilva_terminal::capabilities::{
 #[cfg(feature = "crossterm")]
 pub use jilva_terminal::crossterm_backend::{BackendOptions, CrosstermBackend};
 #[cfg(feature = "crossterm")]
-pub use jilva_terminal::driver::run;
-pub use jilva_terminal::driver::run_with;
+pub use jilva_terminal::driver::{run, run_inline};
+pub use jilva_terminal::driver::{run_inline_with, run_plain_with, run_with, write_plain};
 pub use jilva_terminal::test_double::{FailOp, TestDoubleBackend};
 
 /// Returns the facade version users see.

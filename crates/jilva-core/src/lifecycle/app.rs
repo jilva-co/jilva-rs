@@ -122,6 +122,7 @@ pub trait Model {
 pub struct Effects<M = ()> {
     size: (u16, u16),
     messages: VecDeque<M>,
+    commits: Vec<OutputCommand>,
     quit: bool,
     theme: Option<Theme>,
     wakeup: Option<Wakeup>,
@@ -149,6 +150,7 @@ impl<M> Effects<M> {
         Self {
             size,
             messages: VecDeque::new(),
+            commits: Vec::new(),
             quit: false,
             theme: None,
             wakeup: None,
@@ -172,6 +174,19 @@ impl<M> Effects<M> {
     /// current update returns.
     pub fn send(&mut self, message: M) {
         self.messages.push_back(message);
+    }
+
+    /// Commits completed text above the footer in an inline session.
+    /// Commits are ordered with follow-ups and delivered only after a
+    /// successful batch, including a batch that quits. The text is split
+    /// into logical lines and controls are removed. Fullscreen backends
+    /// reject these commands. Use a normal view for editable content.
+    pub fn commit(&mut self, text: &str) {
+        self.commits.extend(OutputCommand::commit_lines(text));
+    }
+
+    pub(crate) fn take_commits(&mut self) -> Vec<OutputCommand> {
+        std::mem::take(&mut self.commits)
     }
 
     /// Sets the next one-shot application deadline, measured from session
@@ -456,6 +471,7 @@ pub struct App<M: Model> {
     theme_version: u64,
     theme_dirty: bool,
     pending_theme: Option<Theme>,
+    pending_commits: Vec<OutputCommand>,
     inbox: Option<Inbox<M::Message>>,
     deadline: Option<Duration>,
     pending_wakeup: Option<Wakeup>,
@@ -484,6 +500,7 @@ impl<M: Model> App<M> {
             theme_version: 0,
             theme_dirty: false,
             pending_theme: None,
+            pending_commits: Vec::new(),
             inbox: None,
             deadline: None,
             pending_wakeup: None,
@@ -640,6 +657,7 @@ impl<M: Model> App<M> {
             let follow_up = self.model.update(Event::Message(message), &mut effects)?;
             change = change.max(follow_up.change());
         }
+        self.pending_commits.extend(effects.take_commits());
         if let Some(theme) = effects.take_theme() {
             self.pending_theme = Some(theme);
         }
@@ -651,6 +669,7 @@ impl<M: Model> App<M> {
 
     fn begin_batch(&mut self, now: Duration) -> Result<&mut Session> {
         self.pending_theme = None;
+        self.pending_commits.clear();
         self.pending_wakeup = None;
         let session = self
             .session
@@ -665,16 +684,24 @@ impl<M: Model> App<M> {
     }
 
     fn finish_batch(&mut self, mut change: Change, quit: bool) -> Result<Vec<OutputCommand>> {
+        let mut commands = std::mem::take(&mut self.pending_commits);
         if quit || self.cancelled() {
             self.pending_theme = None;
             self.pending_wakeup = None;
             self.deadline = None;
             self.inbox = None;
             self.state = LifecycleState::Shutdown;
-            return Ok(Vec::new());
+            return Ok(commands);
         }
         if let Some(theme) = self.pending_theme.take() {
             self.replace_theme(theme);
+        }
+        if !commands.is_empty() {
+            // Committing lines moves the footer onto fresh terminal cells.
+            if let Some(session) = &mut self.session {
+                session.renderer.invalidate();
+            }
+            change = change.max(Change::Repaint);
         }
         if self.theme_dirty {
             change = change.max(Change::Repaint);
@@ -692,7 +719,11 @@ impl<M: Model> App<M> {
                 Wakeup::Cancel => None,
             };
         }
-        Ok(frame)
+        if commands.is_empty() {
+            return Ok(frame);
+        }
+        commands.extend(frame);
+        Ok(commands)
     }
 
     /// Describes, expands components, and paints one frame; on success
@@ -815,6 +846,11 @@ impl<M: Model> Driven for App<M> {
         let mut change = Change::None;
         let session = self.begin_batch(now)?;
         if let InputEvent::Resize { cols, rows } = input {
+            // A physical resize can move an inline footer even when its
+            // capped dimensions stay the same.
+            if !session.context.capabilities.screen.alternate_screen {
+                session.renderer.invalidate();
+            }
             session.renderer.resize(cols, rows);
             session.context.size = (cols, rows);
             change = Change::Layout;
@@ -828,6 +864,7 @@ impl<M: Model> Driven for App<M> {
                 let (_, model_change, model_quit) =
                     self.update_model(Event::from(input.clone()), &mut budget)?;
                 let broadcast = self.tree.broadcast(&input, &context, &mut budget)?;
+                self.pending_commits.extend(broadcast.commits);
                 if let Some(wakeup) = broadcast.wakeup {
                     self.pending_wakeup = Some(wakeup);
                 }
@@ -843,6 +880,7 @@ impl<M: Model> Driven for App<M> {
             InputEvent::Key(_) | InputEvent::Paste(_) => {
                 // Focused component, its ancestors, then the model.
                 let routed = self.tree.dispatch_focused(&input, &context, &mut budget)?;
+                self.pending_commits.extend(routed.commits);
                 if let Some(wakeup) = routed.wakeup {
                     self.pending_wakeup = Some(wakeup);
                 }

@@ -212,6 +212,7 @@ pub(crate) struct Delivered {
     pub(crate) quit: bool,
     pub(crate) theme: Option<Theme>,
     pub(crate) wakeup: Option<Wakeup>,
+    pub(crate) commits: Vec<crate::OutputCommand>,
 }
 
 /// The object-safe face of every [`Component`], used by the runtime.
@@ -315,6 +316,7 @@ impl<C: Component> ErasedComponent for C {
             quit: effects.quit_requested(),
             theme: effects.take_theme(),
             wakeup: effects.take_wakeup(),
+            commits: effects.take_commits(),
         })
     }
 

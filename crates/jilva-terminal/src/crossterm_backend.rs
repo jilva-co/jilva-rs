@@ -232,6 +232,8 @@ trait TerminalIo: fmt::Debug {
     fn mode(&mut self, mode: Mode, enabled: bool) -> io::Result<()>;
     fn poll(&mut self, timeout: Duration) -> io::Result<bool>;
     fn read(&mut self) -> io::Result<CrosstermEvent>;
+    fn position(&mut self) -> io::Result<(u16, u16)>;
+    fn write_inline(&mut self, operation: InlineOp<'_>) -> io::Result<()>;
     fn write_batch(
         &mut self,
         commands: &[OutputCommand],
@@ -299,6 +301,16 @@ impl TerminalIo for CrosstermIo {
     fn read(&mut self) -> io::Result<CrosstermEvent> {
         event::read()
     }
+    fn position(&mut self) -> io::Result<(u16, u16)> {
+        crossterm::cursor::position()
+    }
+
+    fn write_inline(&mut self, operation: InlineOp<'_>) -> io::Result<()> {
+        buffered_output(self.output.lock(), |writer| {
+            encode_inline(&mut QueueSink(writer), operation)
+        })
+    }
+
     fn write_batch(
         &mut self,
         commands: &[OutputCommand],
@@ -334,6 +346,7 @@ struct Session<'a, I: TerminalIo> {
     dirty: [bool; 7],
     profile: TerminalCapabilities,
     report: Option<DetectionReport>,
+    inline: Option<Inline>,
     pending: Vec<OutputCommand>,
     skipped_sequences: u64,
 }
@@ -349,6 +362,7 @@ impl<'a, I: TerminalIo> Session<'a, I> {
             dirty: [false; 7],
             profile: TerminalCapabilities::conservative(0),
             report: None,
+            inline: None,
             pending: Vec::new(),
             skipped_sequences: 0,
         }
@@ -369,7 +383,7 @@ impl<'a, I: TerminalIo> Session<'a, I> {
     }
 
     fn release_if_clean(&mut self) {
-        if self.lease_held && !self.dirty.iter().any(|&dirty| dirty) {
+        if self.lease_held && self.inline.is_none() && !self.dirty.iter().any(|&dirty| dirty) {
             self.lease.store(false, Ordering::Release);
             self.lease_held = false;
         }
@@ -379,6 +393,12 @@ impl<'a, I: TerminalIo> Session<'a, I> {
         self.entered = false;
         self.pending.clear();
         let mut failures = Vec::new();
+        if let Some(inline) = &mut self.inline {
+            match inline.clear(&mut self.io) {
+                Ok(()) => self.inline = None,
+                Err(source) => failures.push(contextual("clear inline footer", source)),
+            }
+        }
         for mode in RESTORE_ORDER {
             if self.dirty[mode.index()] {
                 match self.io.mode(mode, false) {
@@ -392,6 +412,13 @@ impl<'a, I: TerminalIo> Session<'a, I> {
     }
 
     fn enter(&mut self) -> io::Result<()> {
+        self.enter_mode(None)
+    }
+
+    fn enter_mode(&mut self, limit: Option<u16>) -> io::Result<()> {
+        if limit == Some(0) {
+            return Err(invalid("footer height must be positive"));
+        }
         if self.entered {
             return Err(contextual(
                 "enter",
@@ -450,11 +477,20 @@ impl<'a, I: TerminalIo> Session<'a, I> {
         };
         let env = self.io.environment();
         let support = self.io.mode_support(&env);
+        if limit.is_some() && !support.cursor {
+            self.release_if_clean();
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "inline mode requires cursor control",
+            ));
+        }
         let mut report = capabilities::detect_report_from_env(&env, true);
         for mode in SETUP_ORDER {
             let requested = match mode {
                 Mode::Raw => true,
-                Mode::Alternate => self.options.alternate_screen && support.alternate,
+                Mode::Alternate => {
+                    limit.is_none() && self.options.alternate_screen && support.alternate
+                }
                 Mode::Cursor => self.options.hide_cursor && support.cursor,
                 Mode::Mouse => self.options.mouse_capture && support.mouse,
                 Mode::Focus => self.options.focus_events && support.focus,
@@ -480,7 +516,7 @@ impl<'a, I: TerminalIo> Session<'a, I> {
         .with_focus_events(self.dirty[Mode::Focus.index()]);
         // Geometry was validated before any mutation.
         let screen = match ScreenProfile::new(self.dirty[Mode::Alternate.index()], true)
-            .with_size(geometry.0, geometry.1)
+            .with_size(geometry.0, geometry.1.min(limit.unwrap_or(geometry.1)))
         {
             Some(screen) => screen,
             None => {
@@ -511,6 +547,11 @@ impl<'a, I: TerminalIo> Session<'a, I> {
         };
         report.capabilities = self.profile;
         self.report = Some(report);
+        self.inline = limit.map(|limit| Inline {
+            limit,
+            screen: geometry,
+            top: None,
+        });
         self.skipped_sequences = 0;
         self.entered = true;
         Ok(())
@@ -570,6 +611,14 @@ impl<'a, I: TerminalIo> Session<'a, I> {
                 };
                 if let Some(decoded) = decoded {
                     if let InputEvent::Resize { cols, rows } = decoded {
+                        let rows = if let Some(inline) = &mut self.inline {
+                            inline
+                                .resize(&mut self.io, (cols, rows))
+                                .map_err(|source| contextual("resize inline footer", source))?;
+                            rows.min(inline.limit)
+                        } else {
+                            rows
+                        };
                         if let Some(resized) = self.profile.resized(cols, rows) {
                             self.profile = resized;
                             if let Some(report) = &mut self.report {
@@ -588,11 +637,13 @@ impl<'a, I: TerminalIo> Session<'a, I> {
 
     fn submit(&mut self, commands: &[OutputCommand]) -> io::Result<()> {
         self.require_entered("submit")?;
-        let (cols, rows) = self.size()?;
-        for command in commands {
-            validate_output(command, (cols, rows))
-                .map_err(|source| contextual("submit", source))?;
-        }
+        crate::backend::validate_batch(
+            &self.pending,
+            commands,
+            self.size()?,
+            self.inline.is_some(),
+        )
+        .map_err(|source| contextual("submit", source))?;
         self.pending.extend_from_slice(commands);
         Ok(())
     }
@@ -606,10 +657,8 @@ impl<'a, I: TerminalIo> Session<'a, I> {
         }
         // Resize can arrive between submit and flush. Validate the whole
         // batch again before writing; stale batches are consumed on error.
-        for command in &commands {
-            validate_output(command, geometry)
-                .map_err(|source| contextual("flush validation", source))?;
-        }
+        crate::backend::validate_batch(&[], &commands, geometry, self.inline.is_some())
+            .map_err(|source| contextual("flush validation", source))?;
         for command in &commands {
             match command {
                 OutputCommand::SetAttributes(_) | OutputCommand::ResetAttributes => {
@@ -621,9 +670,12 @@ impl<'a, I: TerminalIo> Session<'a, I> {
                 _ => {}
             }
         }
-        self.io
-            .write_batch(&commands, geometry, self.profile.color)
-            .map_err(|source| contextual("flush", source))
+        let result = if let Some(inline) = &mut self.inline {
+            inline.flush(&mut self.io, &commands, self.profile.color)
+        } else {
+            self.io.write_batch(&commands, geometry, self.profile.color)
+        };
+        result.map_err(|source| contextual("flush", source))
     }
 }
 
@@ -684,11 +736,11 @@ impl CrosstermBackend {
         self.session.entered
     }
 
-    /// Returns whether failed restoration left modes needing `leave` or Drop.
-    /// New session entry is rejected until those modes are restored.
+    /// Returns whether failed restoration needs a retry by `leave` or Drop.
+    /// New session entry is rejected until cleanup succeeds.
     #[must_use]
     pub fn has_pending_cleanup(&self) -> bool {
-        !self.session.entered && self.session.dirty.iter().any(|&dirty| dirty)
+        !self.session.entered && self.session.lease_held
     }
 
     /// Returns counted unsupported, invalid, or capability-gated input units.
@@ -738,6 +790,9 @@ impl Backend for CrosstermBackend {
     }
     fn enter(&mut self) -> io::Result<()> {
         self.session.enter()
+    }
+    fn enter_inline(&mut self, max_rows: u16) -> io::Result<()> {
+        self.session.enter_mode(Some(max_rows))
     }
     fn leave(&mut self) -> io::Result<()> {
         self.session.leave()
@@ -848,22 +903,6 @@ fn decode_button(button: CrosstermButton) -> MouseButton {
         CrosstermButton::Left => MouseButton::Left,
         CrosstermButton::Right => MouseButton::Right,
         CrosstermButton::Middle => MouseButton::Middle,
-    }
-}
-
-fn validate_output(command: &OutputCommand, geometry: (u16, u16)) -> io::Result<()> {
-    match command {
-        OutputCommand::MoveTo { .. }
-        | OutputCommand::PrintSegment { .. }
-        | OutputCommand::SetAttributes(_)
-        | OutputCommand::ResetAttributes
-        | OutputCommand::HideCursor
-        | OutputCommand::ShowCursor
-        | OutputCommand::ClearRegion { .. } => command.validate_for_size(geometry.0, geometry.1),
-        _ => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported output command",
-        )),
     }
 }
 
@@ -1012,15 +1051,177 @@ fn encode_clear(sink: &mut impl CommandSink, rect: &Rect, geometry: (u16, u16)) 
     Ok(())
 }
 
+// Park at the first footer row after every frame. A resize can then
+// recover the terminal's new anchor without replaying committed text.
+#[derive(Debug)]
+struct Inline {
+    limit: u16,
+    screen: (u16, u16),
+    top: Option<u16>,
+}
+
+#[derive(Clone, Copy)]
+enum InlineOp<'a> {
+    Newline,
+    Reserve {
+        top: u16,
+        breaks: u16,
+    },
+    Clear {
+        top: u16,
+        height: u16,
+    },
+    Commit(&'a [OutputCommand]),
+    Paint {
+        top: u16,
+        commands: &'a [OutputCommand],
+        geometry: (u16, u16),
+        color: ColorProfile,
+    },
+}
+
+impl Inline {
+    fn height(&self) -> u16 {
+        self.limit.min(self.screen.1)
+    }
+
+    fn clear(&mut self, io: &mut impl TerminalIo) -> io::Result<()> {
+        if let Some(top) = self.top {
+            let height = self.height().min(self.screen.1 - top);
+            io.write_inline(InlineOp::Clear { top, height })?;
+            self.top = None;
+        }
+        Ok(())
+    }
+
+    fn resize(&mut self, io: &mut impl TerminalIo, screen: (u16, u16)) -> io::Result<()> {
+        if screen.0 == 0 || screen.1 == 0 {
+            return Err(invalid("terminal size must be nonzero"));
+        }
+        if self.top.is_none() {
+            self.screen = screen;
+            return Ok(());
+        }
+        let (_, row) = io.position()?;
+        let old_height = self.height();
+        self.screen = screen;
+        let top = row.min(screen.1 - 1);
+        self.top = Some(top);
+        io.write_inline(InlineOp::Clear {
+            top,
+            height: old_height.min(screen.1 - top),
+        })?;
+        self.top = None;
+        Ok(())
+    }
+
+    fn reserve(&mut self, io: &mut impl TerminalIo) -> io::Result<u16> {
+        let (x, y) = io.position()?;
+        if x >= self.screen.0 || y >= self.screen.1 {
+            return Err(invalid("cursor outside terminal geometry"));
+        }
+        let breaks = self.height() - 1 + u16::from(x != 0);
+        let top = y
+            .saturating_add(u16::from(x != 0))
+            .min(self.screen.1 - self.height());
+        io.write_inline(InlineOp::Reserve { top, breaks })?;
+        self.top = Some(top);
+        Ok(top)
+    }
+
+    fn flush(
+        &mut self,
+        io: &mut impl TerminalIo,
+        commands: &[OutputCommand],
+        color: ColorProfile,
+    ) -> io::Result<()> {
+        let count = commands
+            .iter()
+            .take_while(|cmd| matches!(cmd, OutputCommand::CommitLine { .. }))
+            .count();
+        let (lines, frame) = commands.split_at(count);
+        if !lines.is_empty() {
+            if self.top.is_some() {
+                self.clear(io)?;
+            } else if io.position()?.0 != 0 {
+                io.write_inline(InlineOp::Newline)?;
+            }
+            io.write_inline(InlineOp::Commit(lines))?;
+        }
+        if !frame.is_empty() {
+            let top = match self.top {
+                Some(top) => top,
+                None => self.reserve(io)?,
+            };
+            io.write_inline(InlineOp::Paint {
+                top,
+                commands: frame,
+                geometry: (self.screen.0, self.height()),
+                color,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn encode_inline(sink: &mut impl CommandSink, operation: InlineOp<'_>) -> io::Result<()> {
+    match operation {
+        InlineOp::Newline => sink.command(Print("\r\n")),
+        InlineOp::Reserve { top, breaks } => {
+            for _ in 0..breaks {
+                sink.command(Print("\r\n"))?;
+            }
+            sink.command(MoveTo(0, top))
+        }
+        InlineOp::Clear { top, height } => {
+            sink.command(SetAttribute(Attribute::Reset))?;
+            for row in top..top + height {
+                sink.command(MoveTo(0, row))?;
+                sink.command(Clear(ClearType::UntilNewLine))?;
+            }
+            sink.command(MoveTo(0, top))
+        }
+        InlineOp::Commit(lines) => {
+            sink.command(SetAttribute(Attribute::Reset))?;
+            for line in lines {
+                if let OutputCommand::CommitLine { text } = line {
+                    sink.command(Print(text.as_str()))?;
+                    sink.command(Print("\r\n"))?;
+                }
+            }
+            Ok(())
+        }
+        InlineOp::Paint {
+            top,
+            commands,
+            geometry,
+            color,
+        } => {
+            encode_at(sink, commands, geometry, color, top)?;
+            sink.command(MoveTo(0, top))
+        }
+    }
+}
+
 fn encode_batch(
     sink: &mut impl CommandSink,
     commands: &[OutputCommand],
     geometry: (u16, u16),
     color: ColorProfile,
 ) -> io::Result<()> {
+    encode_at(sink, commands, geometry, color, 0)
+}
+
+fn encode_at(
+    sink: &mut impl CommandSink,
+    commands: &[OutputCommand],
+    geometry: (u16, u16),
+    color: ColorProfile,
+    top: u16,
+) -> io::Result<()> {
     for command in commands {
         match command {
-            OutputCommand::MoveTo { x, y } => sink.command(MoveTo(*x, *y))?,
+            OutputCommand::MoveTo { x, y } => sink.command(MoveTo(*x, top + *y))?,
             OutputCommand::PrintSegment { text } => sink.command(Print(text.as_str()))?,
             OutputCommand::SetAttributes(attrs) => encode_attributes(sink, attrs, color)?,
             OutputCommand::ResetAttributes => {
@@ -1029,7 +1230,13 @@ fn encode_batch(
             }
             OutputCommand::HideCursor => sink.command(Hide)?,
             OutputCommand::ShowCursor => sink.command(Show)?,
-            OutputCommand::ClearRegion { rect } => encode_clear(sink, rect, geometry)?,
+            OutputCommand::ClearRegion { rect } => {
+                let physical = Rect {
+                    y: top.saturating_add(rect.y),
+                    ..*rect
+                };
+                encode_clear(sink, &physical, geometry)?;
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
@@ -1057,6 +1264,9 @@ mod tests {
         Poll(Duration),
         Read,
         Write(usize),
+        Position,
+        Inline,
+        Commit,
     }
 
     #[derive(Debug)]
@@ -1076,6 +1286,7 @@ mod tests {
         input: VecDeque<CrosstermEvent>,
         calls: Rc<RefCell<Vec<Call>>>,
         wire: String,
+        position: (u16, u16),
     }
 
     impl Default for FakeIo {
@@ -1096,6 +1307,7 @@ mod tests {
                 input: VecDeque::new(),
                 calls: Rc::new(RefCell::new(Vec::new())),
                 wire: String::new(),
+                position: (0, 0),
             }
         }
     }
@@ -1170,6 +1382,20 @@ mod tests {
                 .pop_front()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "fake input empty"))
         }
+        fn position(&mut self) -> io::Result<(u16, u16)> {
+            self.note(Call::Position)?;
+            Ok(self.position)
+        }
+
+        fn write_inline(&mut self, operation: InlineOp<'_>) -> io::Result<()> {
+            self.note(Call::Inline)?;
+            encode_inline(&mut AnsiSink(&mut self.wire), operation)?;
+            if matches!(operation, InlineOp::Commit(_)) {
+                self.note(Call::Commit)?;
+            }
+            Ok(())
+        }
+
         fn write_batch(
             &mut self,
             commands: &[OutputCommand],
@@ -1655,6 +1881,107 @@ mod tests {
                 assert_eq!(session.skipped_sequences, 4);
             }
         }
+    }
+
+    #[test]
+    fn inline_offsets_drawing_and_clears_only_the_footer() {
+        let lease = AtomicBool::new(false);
+        let io = FakeIo {
+            geometry: (12, 6),
+            position: (3, 4),
+            ..FakeIo::default()
+        };
+        let mut session = Session::new(io, BackendOptions::default(), &lease);
+        session.enter_mode(Some(2)).unwrap();
+        assert_eq!(session.size().unwrap(), (12, 2));
+        assert!(!session.profile.screen.alternate_screen);
+        let frame = [
+            OutputCommand::clear_region(Rect::new(0, 0, 12, 2)),
+            OutputCommand::move_to(2, 1),
+            OutputCommand::print_segment("draft"),
+        ];
+        session.submit(&frame).unwrap();
+        session.flush().unwrap();
+        assert!(session.io.wire.starts_with("\r\n\r\n\x1b[5;1H"));
+        assert!(session.io.wire.contains("\x1b[6;3Hdraft\x1b[5;1H"));
+        session
+            .submit(&OutputCommand::commit_lines("one\n\n二"))
+            .unwrap();
+        session.submit(&frame).unwrap();
+        session.io.position = (0, 5);
+        session.flush().unwrap();
+        session.io.position = (0, 1);
+        session.io.input.push_back(CrosstermEvent::Resize(12, 3));
+        assert_eq!(
+            session.read().unwrap(),
+            Some(InputEvent::Resize { cols: 12, rows: 2 })
+        );
+        session.submit(&frame).unwrap();
+        session.flush().unwrap();
+        session.leave().unwrap();
+        let wire = &session.io.wire;
+        assert_eq!(wire.matches("one\r\n\r\n二\r\n").count(), 1);
+        assert!(wire.ends_with("\x1b[2;1H\x1b[K\x1b[3;1H\x1b[K\x1b[2;1H"));
+        assert!(!wire.contains("\x1b[1;1H"));
+        assert!(!wire.contains("\x1b[2J"));
+        assert!(
+            !session
+                .io
+                .calls
+                .borrow()
+                .contains(&Call::Mode(Mode::Alternate, true))
+        );
+        assert!(!lease.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn inline_partial_commit_is_never_replayed_or_erased_on_cleanup() {
+        let lease = AtomicBool::new(false);
+        let mut session = Session::new(FakeIo::default(), BackendOptions::default(), &lease);
+        session.enter_mode(Some(2)).unwrap();
+        session
+            .submit(&[OutputCommand::print_segment("draft")])
+            .unwrap();
+        session.flush().unwrap();
+        session.io.fail(Call::Commit, io::ErrorKind::BrokenPipe);
+        session
+            .submit(&OutputCommand::commit_lines("committed"))
+            .unwrap();
+        assert_eq!(
+            session.flush().unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        session.flush().unwrap();
+        session.leave().unwrap();
+        assert!(session.io.wire.ends_with("committed\r\n"));
+        assert_eq!(session.io.wire.matches("committed").count(), 1);
+        assert!(!session.io.raw_active);
+        assert!(!lease.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn inline_cursor_and_cleanup_errors_restore_modes_and_allow_retry() {
+        let lease = AtomicBool::new(false);
+        let mut session = Session::new(FakeIo::default(), BackendOptions::default(), &lease);
+        session.enter_mode(Some(2)).unwrap();
+        session.io.fail(Call::Position, io::ErrorKind::TimedOut);
+        session
+            .submit(&[OutputCommand::print_segment("draft")])
+            .unwrap();
+        assert_eq!(session.flush().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        session.leave().unwrap();
+        assert!(session.io.wire.is_empty());
+        session.enter_mode(Some(2)).unwrap();
+        session
+            .submit(&[OutputCommand::print_segment("draft")])
+            .unwrap();
+        session.flush().unwrap();
+        session.io.fail(Call::Inline, io::ErrorKind::BrokenPipe);
+        assert!(session.leave().is_err());
+        assert!(!session.io.raw_active);
+        assert!(lease.load(Ordering::Acquire));
+        session.leave().unwrap();
+        assert!(!lease.load(Ordering::Acquire));
     }
 
     #[test]

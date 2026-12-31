@@ -33,6 +33,12 @@ a design amendment (see [design decisions](docs/README.md#design-decisions)).
 
 ### Added
 
+- Milestone 4: `run_inline` and `run_inline_with` manage a live footer on the
+  normal screen. `Effects::commit` sends completed lines to shell scrollback.
+  Redirected stdout uses `run_plain_with` for committed UTF-8 text.
+  `write_plain` exports a retained transcript. Try the
+  [streaming example](examples/streaming.rs) with `--inline`.
+
 - Milestone 3: `Transcript` retains bounded UTF-8 text and caches visual
   row ranges. It follows the tail or keeps a source anchor across appends,
   eviction and reflow. Only visible rows become spans.

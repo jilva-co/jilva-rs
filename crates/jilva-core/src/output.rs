@@ -40,6 +40,13 @@ pub enum OutputCommand {
         /// Unicode text to write, validated before submission is accepted.
         text: String,
     },
+    /// A permanent, control-free logical line above the live inline footer.
+    /// The backend adds the line ending. Only inline sessions accept this
+    /// command. Commit lines precede the footer frame.
+    CommitLine {
+        /// Text without terminal controls or embedded line breaks.
+        text: String,
+    },
     /// Apply fully-resolved visual attributes from this point on.
     SetAttributes(ResolvedAttributes),
     /// Return to terminal default attributes.
@@ -80,6 +87,26 @@ impl OutputCommand {
         Self::PrintSegment { text: text.into() }
     }
 
+    /// Turns application text into permanent lines for an inline session.
+    /// Line feeds delimit records, including empty lines. A final newline
+    /// terminates the last record. Other controls are removed. An empty
+    /// string commits one blank line.
+    #[must_use]
+    pub fn commit_lines(text: &str) -> Vec<Self> {
+        let mut lines: Vec<_> = text
+            .split_terminator('\n')
+            .map(|line| Self::CommitLine {
+                text: line.chars().filter(|ch| !ch.is_control()).collect(),
+            })
+            .collect();
+        if lines.is_empty() {
+            lines.push(Self::CommitLine {
+                text: String::new(),
+            });
+        }
+        lines
+    }
+
     /// Builds a text command after checking that it contains no controls.
     ///
     /// # Errors
@@ -104,7 +131,7 @@ impl OutputCommand {
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] for terminal control text.
     pub fn validate(&self) -> io::Result<()> {
-        if let Self::PrintSegment { text } = self
+        if let Self::PrintSegment { text } | Self::CommitLine { text } = self
             && let Some((offset, control)) = text.char_indices().find(|(_, ch)| ch.is_control())
         {
             return Err(io::Error::new(
@@ -170,6 +197,7 @@ impl OutputCommand {
     pub fn is_noop(&self) -> bool {
         match self {
             Self::PrintSegment { text } => text.is_empty(),
+            Self::CommitLine { .. } => false,
             Self::MoveTo { .. }
             | Self::SetAttributes(_)
             | Self::ResetAttributes

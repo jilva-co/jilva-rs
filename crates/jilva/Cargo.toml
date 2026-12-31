@@ -96,6 +96,10 @@ name = "streaming"
 path = "../../tests/streaming.rs"
 
 [[test]]
+name = "inline"
+path = "../../tests/inline.rs"
+
+[[test]]
 name = "components"
 path = "../../tests/components.rs"
 
