@@ -36,9 +36,10 @@ pub fn run<D: Driven>(app: D) -> Result<D> {
 /// Runs `app` on `backend` until it finishes, then restores the terminal and
 /// returns the app.
 ///
-/// The loop is `enter` → [`Driven::start`] → { `poll` → `read` →
-/// [`Driven::handle`] → `submit` → `flush` } → `leave`. Time passed to the
-/// app is the elapsed wall-clock time since the session started.
+/// Each turn handles at most one input, then services due work. A ready
+/// deadline or queue uses a non-blocking read. Otherwise the driver waits
+/// for input up to the runtime's requested bound. Time is elapsed since
+/// the session started. Empty frames produce no terminal writes.
 ///
 /// The terminal is restored on every exit path the process survives: normal
 /// return, an error from the app or the backend, and panic unwind (a guard
@@ -121,7 +122,7 @@ impl<B: Backend + ?Sized> Drop for SessionGuard<'_, B> {
     }
 }
 
-/// The event pump: first frame, then one `handle` per input until finished.
+/// Check input between batches even under a continuous stream of messages.
 fn pump<D: Driven, B: Backend + ?Sized>(
     backend: &mut B,
     app: &mut D,
@@ -132,14 +133,19 @@ fn pump<D: Driven, B: Backend + ?Sized>(
     let frame = app.start(&capabilities, size, now())?;
     present(backend, &frame)?;
     while !app.is_finished() {
-        if !backend.poll(IDLE_POLL)? {
-            continue;
-        }
-        while let Some(input) = backend.read()? {
+        let timeout = app.poll_timeout(now()).unwrap_or(IDLE_POLL).min(IDLE_POLL);
+        // read() is already non-blocking. Avoid a wait when work is ready.
+        if (timeout.is_zero() || backend.poll(timeout)?)
+            && let Some(input) = backend.read()?
+        {
             let frame = app.handle(input, now())?;
             present(backend, &frame)?;
-            if app.is_finished() {
-                break;
+        }
+        if !app.is_finished() {
+            let time = now();
+            if app.poll_timeout(time) == Some(Duration::ZERO) {
+                let frame = app.handle_pending(time)?;
+                present(backend, &frame)?;
             }
         }
     }
@@ -220,6 +226,55 @@ mod tests {
         }
         backend.fail_poll_when_exhausted();
         backend
+    }
+
+    #[test]
+    fn a_deadline_wakes_the_driver_without_input_and_stops_after_quit() {
+        use jilva_core::{App, Context, Effects, Event, Model, Outcome, View};
+        use std::cell::Cell;
+
+        struct Timer(Vec<Duration>);
+        impl Model for Timer {
+            type Message = ();
+
+            fn update(&mut self, event: Event, effects: &mut Effects) -> Result<Outcome> {
+                let Event::Wakeup(now) = event else {
+                    return Ok(Outcome::Ignored);
+                };
+                self.0.push(now);
+                if self.0.len() == 2 {
+                    effects.quit();
+                } else {
+                    effects.wake_at(now + Duration::from_millis(10));
+                }
+                Ok(Outcome::repaint())
+            }
+
+            fn view(&self, _: &Context) -> Result<View> {
+                Ok(View::text(&self.0.len().to_string()))
+            }
+        }
+
+        let mut backend = TestDoubleBackend::default();
+        backend.enter().unwrap();
+        backend.inject_at(FailOp::Poll, 4, io::ErrorKind::TimedOut);
+        let mut app = App::new(Timer(Vec::new())).with_wakeup(Duration::from_millis(10));
+        let clock = Cell::new(Duration::ZERO);
+        pump(&mut backend, &mut app, || {
+            let now = clock.get();
+            clock.set(now + Duration::from_millis(5));
+            now
+        })
+        .unwrap();
+        assert_eq!(
+            app.model().0,
+            [Duration::from_millis(10), Duration::from_millis(20)]
+        );
+        assert_eq!(backend.op_calls(FailOp::Poll), 2);
+        assert_eq!(backend.op_calls(FailOp::Read), 0);
+        assert_eq!(backend.flush_count(), 2);
+        assert_eq!(app.next_wakeup(), None);
+        backend.leave().unwrap();
     }
 
     #[test]

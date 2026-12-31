@@ -1,8 +1,8 @@
 //! State and event propagation taxonomy (`docs/README.md#runtime`).
 //!
 //! [`Event`] is the dispatch taxonomy a [`Model`](crate::Model) receives;
-//! [`Change`] and [`Outcome`] report consumption and invalidation. Ticks and
-//! component focus join later slices. Events flow in, updates reconcile,
+//! [`Change`] and [`Outcome`] report consumption and invalidation. Scheduled
+//! wakeups use injected time. Events flow in, updates reconcile,
 //! and nothing here touches the terminal.
 //!
 //! [`InputEvent`] is the backend-decoded subset of the taxonomy crossing
@@ -18,7 +18,7 @@ use crate::capabilities::KeyEncoding;
 /// Updates and follow-ups finish before a frame; intermediate states are
 /// never painted. `M` is the application's own message type, delivered through
 /// [`Event::Message`]; it defaults to `()` for apps that need none. Marked
-/// `#[non_exhaustive]` so ticks and component focus can be added without
+/// `#[non_exhaustive]` so further events can be added without
 /// breaking downstream matches before `1.0`.
 ///
 /// # Example
@@ -49,9 +49,11 @@ pub enum Event<M = ()> {
     /// The terminal window gained (`true`) or lost (`false`) focus. This is
     /// terminal focus, not component focus.
     TerminalFocus(bool),
-    /// An application message: a follow-up sent through
-    /// [`Effects::send`](crate::Effects::send).
+    /// A local follow-up or a message accepted by the app's external queue.
     Message(M),
+    /// A one-shot deadline has elapsed. Carries the actual injected session
+    /// time, which may be later than the requested deadline. Model only.
+    Wakeup(std::time::Duration),
 }
 
 impl<M> Event<M> {

@@ -1,6 +1,6 @@
 # Jilva project guide
 
-Updated **2026-10-18** for renderer optimization and the framework workbench. This is the single maintained
+Updated **2026-12-31** for external messages and scheduled wakeups. This is the single maintained
 design and planning document. [Quick start](../README.md#try-it) ·
 [Architecture](#architecture) · [Comparison](#framework-comparison) ·
 [Plan](#development-plan) · [Decisions](#design-decisions).
@@ -12,10 +12,10 @@ design and planning document. [Quick start](../README.md#try-it) ·
 | [Terminal](../crates/jilva-terminal/src/backend.rs) | Optional Crossterm, typed input/output, cleanup, capability snapshots, fault-injecting test backend | Managed inline viewport and shell scrollback |
 | [Renderer](../crates/jilva-core/src/renderer.rs) | Grapheme cells, wide-glyph repair, clipping, diff, explicit damage regions, colour degradation | Runtime-generated damage; `Renderer::render` still paints and compares the whole viewport |
 | [Layout and views](../crates/jilva-core/src/view.rs) | Flex rows/columns, constraints, spans, opt-in grapheme-safe wrapping, overlays, axis padding, borders, gradients | Intrinsic measurement, language-specific line breaking, scrolling, grid |
-| [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time | External message ingress, timer events, animation wakeups, cancellation |
+| [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups and cancellation | Transcript reflow and scrolling |
 | [Components](../crates/jilva-core/src/component.rs) | Framework-owned slots, keys, cleanup, Tab focus, bubbling | Parent messages, focus events/scopes, mouse hit-testing; configurations are boxed per description |
 | [Style](../crates/jilva-core/src/style.rs) | 14 semantic roles, dark/light themes, partial overrides, extensions, composed states, cached tier resolution, runtime switching | Configurable overlay definitions, theme-file adapters |
-| [Motion](../crates/jilva-core/src/motion.rs) | Easing, retargetable transitions, injected time, reduced-motion sampling | Runtime scheduling and theme/component integration |
+| [Motion](../crates/jilva-core/src/motion.rs) | Easing, retargetable transitions, injected time, reduced-motion sampling | Automatic component and theme animation |
 
 Studio exercises component-owned state, adjustable layout, Unicode wrapping,
 focus, and resizing in a monochrome workbench; counters provide smaller examples.
@@ -37,7 +37,7 @@ app -> jilva -> jilva-core
 - Terminal owns detection, session resources, the clock, and the event pump.
   It drives the opaque `Driven` interface; it never inspects app/component state.
 - State and capability data flow explicitly. Models and slots need no universal
-  `Send`/`Sync`; only values actually crossing a future bridge need such bounds.
+  `Send`/`Sync`; only messages crossing a thread boundary need to be `Send`.
 - Examples, benches, and integration tests import the facade. Their targets are
   declared in `crates/jilva/Cargo.toml`; the root manifest is a virtual workspace.
 - Keep three crates until a measured need justifies extraction. Dependencies
@@ -47,9 +47,9 @@ app -> jilva -> jilva-core
 
 App domain state belongs to `Model`; ephemeral component state belongs to
 framework slots. Pure `view` returns an owned, geometry-free `View`.
-One source event drains FIFO follow-ups before at most one submitted frame;
-a shared 1024 follow-up budget reports `Error::UpdateOverflow`. This is a
-processing limit, not a memory bound on `Effects::send`.
+One input or pending batch drains FIFO follow-ups before at most one submitted
+frame. A shared 1024 follow-up budget reports `Error::UpdateOverflow`. The limit
+counts processed follow-ups. The external queue has separate capacity limits.
 No partial frame is submitted after an update/view error; model mutation is
 not rolled back. Focus settling can describe a frame again before submission.
 
@@ -64,6 +64,48 @@ unkeyed state follows position. Mixed siblings fall back to position; duplicate
 keys keep the first slot and give extras fresh ephemeral state. Both misuse
 cases assert in debug builds. Replacement changes type => cleanup and remount.
 Failed expansion removes new slots while preserving the previous identity map.
+
+### External messages and wakeups
+
+Before startup call `app.enable_ingress(max_messages, max_bytes, payload_bytes)`
+once. The returned `Sender` can be cloned for workers. The size function must
+cover the payload, including owned data. For text, `String::len` counts UTF-8
+bytes. The limits cover queued messages, excluding queue metadata, app state
+and messages already being processed. Use a conservative measure for buffers
+with spare capacity. Only cross-thread messages need `Send`.
+
+`try_send` returns the original value on `Full` or `Disconnected`. Retry a
+full chunk before sending later chunks to preserve order. A message larger
+than the byte limit must be split or rejected by the producer. The queue
+orders accepted messages by insertion, including across producers. Dropping
+a sender does not quit the app. `Sender::cancel` disconnects all producers,
+discards queued work and requests shutdown at the next dispatch boundary.
+An in-flight update can finish. Quitting or dropping the app disconnects
+senders and releases pending messages.
+
+Each driver turn checks one terminal input, then a due `Event::Wakeup(now)`,
+then up to 64 external `Event::Message` values already queued at the start
+of the pending batch. Each message drains its own local follow-ups before the
+next message. The pending batch shares a follow-up budget and paints once
+at most. No text is dropped to coalesce paints. Quit stops further dispatch.
+For reproducibility use the same ordered inputs, batch boundaries and times.
+
+`App::with_wakeup` sets an initial deadline. `Effects::wake_at` replaces the
+single app deadline and `Effects::cancel_wakeup` clears it. The last request
+in a successful batch wins. Component requests use the same deadline. Only
+the model receives the wakeup, with actual elapsed time, even for late
+delivery. To animate, request repaint and rearm for the next sample only
+while the transition is active. Use `Transition::value_at_reduced` and skip
+rearming when reduced motion is active.
+
+The driver limits its input wait to the next deadline and, with ingress
+enabled, to 10 ms because terminal polling cannot be interrupted by a
+producer. This is a wait bound, not a latency guarantee. Ready work uses
+a non-blocking read. With no deadline or ingress, the original 250 ms idle
+bound applies. Idle waits generate no animation events or frames. Custom
+drivers can use `Driven::poll_timeout(now)` and `Driven::handle_pending(now)`
+with an injected clock. See [ingress tests](../tests/ingress.rs) and the
+[driver tests](../crates/jilva-terminal/src/driver.rs).
 
 ### Terminal
 
@@ -183,7 +225,7 @@ Rust alpha. General TUIs remain supported; the streaming demo sets priorities.
 ## Development plan
 
 Each milestone is a small sequence of reviewable PRs, in dependency order.
-Milestone 1 is implemented; milestones 2–7 remain planned.
+Milestones 1 and 2 are implemented. Milestones 3–7 remain planned.
 Visual quality is a release gate: review real renderer frames in dark/light and
 mono at wide/compact sizes, preserve focus/state through resize, and keep the
 primary action and exit visible. New widgets must meet the same baseline.
@@ -198,7 +240,7 @@ primary action and exit visible. New widgets must meet the same baseline.
 | 6 | Opt-in recording/replay adapter and regression helper | Versioned initial state fixture + capabilities, dimensions, theme, width-policy/build identity, time, ordered input/messages/completions; replay runs no live effects; two replays match frames; report first mismatching event/cell |
 | 7 | Alpha completion, measured performance, external use | Text/list/table/input/tabs/status bar and accepted grid scope; tested examples/package; platform/terminal evidence; two independently written downstream apps; migration notes and declared MSRV policy |
 
-Next: milestone 2, bounded external messages and scheduled wakeups.
+Next: milestone 3, intrinsic measurement, cached reflow, viewport and multiline prompt.
 Introduce a tiny scripted streaming example after
 milestone 3, then grow it through 4–6; do not wait for a complete widget gallery.
 Parent-message routing and focus scopes belong with interactive widgets;
@@ -207,8 +249,6 @@ widgets may proceed after transcript prerequisites, but remain alpha gates.
 Moving inline/recording/approval work into alpha changes the old scope:
 record that amendment before treating the expanded release plan as accepted.
 
-Ingress must bound both queued count and payload bytes, coalesce stream updates
-without dropping text, and service input/resize between producer batches.
 Wrapping caches must invalidate on width/theme changes as appropriate.
 First virtualization target: append rewraps the unfinished tail, then paints the
 viewport; initial layout and resize may scan history. Profile before adding
@@ -286,6 +326,7 @@ Keep checks in [CONTRIBUTING.md](../CONTRIBUTING.md) and API examples in rustdoc
 | ADR-0001–0004 | Accepted records retained | Rust first, three crates, Crossterm seam; agent/streaming CLIs with beauty and reproducibility |
 | This plan | Proposed, 2026-10-17 | Priorities and gates above; no new feature acceptance implied |
 | Theme integration | Implemented, review pending, 2026-10-17 | Preserve Selected alias; Context shares a resolved cache via Clone; fixed default transforms; no new dependencies |
+| External messages and wakeups | Implemented, review pending, 2026-12-31 | Bounded ingress and model wakeups extend the runtime draft. No executor or new dependencies. |
 
 Keep future proposals in PR descriptions: problem, contract, alternatives,
 tests, and unresolved items with owners. Record dated maintainer decisions

@@ -13,8 +13,9 @@ Black-and-white defaults, visible keyboard focus, and working examples of
 component state, responsive layout, and Unicode text.
 
 **Unreleased (`0.0.0`).** The terminal backend, renderer, flex layout, app
-runtime, components, and semantic dark/light themes work. Ready-made widgets,
-inline scrollback, external streaming sources, and session recording are planned.
+runtime, components, and semantic dark/light themes work. Apps can opt into
+bounded external messages and one-shot wakeups. Ready-made widgets, inline
+scrollback, and session recording are planned.
 
 **[Project guide and development plan](docs/README.md)** — current capabilities,
 architecture, framework comparison, milestones, and design decisions in one file.
@@ -75,8 +76,10 @@ a transcript, a multiline prompt, tool output, and an approval interaction.
 The planned experience combines calm defaults, shell scrollback, and replayable
 bug reports; these higher-level features are still to be built.
 
-The core stays synchronous and independent of an async runtime. Applications
-own networking and model providers; the framework owns terminal interaction.
+For streaming data, [enable ingress](docs/README.md#external-messages-and-wakeups)
+on the app and give the sender to a producer. Use a one-shot deadline to
+advance an animation between inputs. The core stays synchronous and independent
+of an async runtime. Applications own networking and model providers; the framework owns terminal interaction.
 The [comparison and milestones](docs/README.md#framework-comparison) explain
 what existing frameworks already provide and what Jilva still needs to prove.
 

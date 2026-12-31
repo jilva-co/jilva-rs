@@ -35,8 +35,8 @@ pub enum Error {
     Render(String),
     /// Error propagated from a user-supplied callback.
     Callback(String),
-    /// One source event produced more follow-up messages than the runtime
-    /// processes in one batch. Reported instead of hanging.
+    /// An input or pending batch exceeded the follow-up processing limit.
+    /// Reported instead of hanging.
     UpdateOverflow {
         /// The follow-up limit that was exceeded.
         limit: usize,

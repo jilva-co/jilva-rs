@@ -13,8 +13,9 @@ use crate::capabilities::TerminalCapabilities;
 use crate::error::{Error, Result};
 use crate::events::{Change, Event, InputEvent, KeyEvent, KeyEventKind, Outcome, SpecialKey};
 use crate::layout::Rect;
-use crate::lifecycle::LifecycleState;
+use crate::lifecycle::ingress::Inbox;
 use crate::lifecycle::tree::Tree;
+use crate::lifecycle::{LifecycleState, Sender};
 use crate::output::OutputCommand;
 use crate::output::ResolvedAttributes;
 use crate::renderer::Renderer;
@@ -71,7 +72,7 @@ use crate::view::View;
 /// # Ok::<(), jilva_core::Error>(())
 /// ```
 pub trait Model {
-    /// The application's own follow-up message type (`()` when unused).
+    /// The application's local and external message type (`()` when unused).
     type Message;
 
     /// Applies one event to the model.
@@ -122,6 +123,14 @@ pub struct Effects<M = ()> {
     messages: VecDeque<M>,
     quit: bool,
     theme: Option<Theme>,
+    wakeup: Option<Wakeup>,
+}
+
+/// A pending change to the single application deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wakeup {
+    At(Duration),
+    Cancel,
 }
 
 impl<M> Effects<M> {
@@ -133,6 +142,7 @@ impl<M> Effects<M> {
             messages: VecDeque::new(),
             quit: false,
             theme: None,
+            wakeup: None,
         }
     }
 
@@ -146,6 +156,24 @@ impl<M> Effects<M> {
     /// current update returns.
     pub fn send(&mut self, message: M) {
         self.messages.push_back(message);
+    }
+
+    /// Sets the next one-shot application deadline, measured from session
+    /// start like [Context::now]. A due deadline delivers [Event::Wakeup]
+    /// to the model on the next driver turn. Rearm explicitly for animation.
+    /// Models and components share this deadline. The last request in a
+    /// successful batch wins.
+    pub fn wake_at(&mut self, deadline: Duration) {
+        self.wakeup = Some(Wakeup::At(deadline));
+    }
+
+    /// Clears the application deadline, including one set earlier in this batch.
+    pub fn cancel_wakeup(&mut self) {
+        self.wakeup = Some(Wakeup::Cancel);
+    }
+
+    pub(crate) fn take_wakeup(&mut self) -> Option<Wakeup> {
+        self.wakeup.take()
     }
 
     /// Requests a theme change after this event and its follow-ups succeed.
@@ -179,7 +207,7 @@ impl<M> Effects<M> {
     }
 }
 
-/// Counts follow-up messages across one source event — model and components
+/// Counts follow-up messages across one input or pending batch — model and components
 /// together — so a runaway chain reports [`Error::UpdateOverflow`] instead
 /// of hanging.
 pub(crate) struct FollowUps {
@@ -362,6 +390,23 @@ pub trait Driven {
     /// with [`Error::UpdateOverflow`].
     fn handle(&mut self, input: InputEvent, now: Duration) -> Result<Vec<OutputCommand>>;
 
+    /// Upper bound on the next input wait at the supplied session time.
+    /// Zero means work is ready. The default leaves the wait to the driver.
+    fn poll_timeout(&self, _now: Duration) -> Option<Duration> {
+        None
+    }
+
+    /// Services one due wakeup and a bounded batch of external messages.
+    /// A call before the deadline with no queued work produces no output.
+    /// The default has no background work.
+    ///
+    /// # Errors
+    ///
+    /// An app reports lifecycle, update and rendering errors as for [Self::handle].
+    fn handle_pending(&mut self, _now: Duration) -> Result<Vec<OutputCommand>> {
+        Ok(Vec::new())
+    }
+
     /// Returns `true` once the session asked to quit.
     fn is_finished(&self) -> bool;
 }
@@ -374,8 +419,9 @@ struct Session {
 
 /// The sans-IO runtime around a [`Model`].
 ///
-/// One source event → updates along its dispatch path → FIFO follow-ups
-/// → at most one submitted frame. Focus settling may describe the view
+/// Each input or pending batch produces at most one frame. Local follow-ups
+/// run FIFO before the next message. A pending batch handles a due wakeup
+/// before its external messages. Focus settling may describe the view
 /// again before painting. Components in the model's view get framework-owned
 /// state slots; keys go to the focused
 /// component, then its ancestors, then the model; resizes go to the model
@@ -394,15 +440,21 @@ pub struct App<M: Model> {
     theme_version: u64,
     theme_dirty: bool,
     pending_theme: Option<Theme>,
+    inbox: Option<Inbox<M::Message>>,
+    deadline: Option<Duration>,
+    pending_wakeup: Option<Wakeup>,
     /// Last painted view and its context, for the debug under-report check.
     #[cfg(debug_assertions)]
     last_frame: Option<(View, Context)>,
 }
 
 impl<M: Model> App<M> {
-    /// Follow-up messages processed per source event before
+    /// Follow-up messages processed per input or pending batch before
     /// [`Error::UpdateOverflow`] is reported instead of hanging.
     pub const FOLLOW_UP_LIMIT: usize = 1024;
+
+    /// Maximum external messages serviced between terminal input checks.
+    pub const INGRESS_BATCH_LIMIT: usize = 64;
 
     /// Wraps a model. Nothing runs until [`Driven::start`].
     #[must_use]
@@ -416,9 +468,93 @@ impl<M: Model> App<M> {
             theme_version: 0,
             theme_dirty: false,
             pending_theme: None,
+            inbox: None,
+            deadline: None,
+            pending_wakeup: None,
             #[cfg(debug_assertions)]
             last_frame: None,
         }
+    }
+
+    /// Opts into bounded external messages before the session starts.
+    ///
+    /// Both limits apply to the shared queue across all sender clones.
+    /// The size function must account for the entire payload, including
+    /// owned buffers. For string messages, pass [String::len]. Queue metadata
+    /// and messages already being processed are outside the payload budget.
+    /// No thread is started by the runtime.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use std::time::Duration;
+    /// use jilva_core::{App, Context, Driven, Effects, Event, Model, Outcome, Result,
+    ///     TerminalCapabilities, TrySendError, View};
+    ///
+    /// struct Text(String);
+    /// impl Model for Text {
+    ///     type Message = String;
+    ///     fn update(&mut self, event: Event<String>, _: &mut Effects<String>) -> Result<Outcome> {
+    ///         let Event::Message(chunk) = event else { return Ok(Outcome::Ignored) };
+    ///         self.0.push_str(&chunk);
+    ///         Ok(Outcome::repaint())
+    ///     }
+    ///     fn view(&self, _: &Context) -> Result<View> {
+    ///         Ok(View::text(&self.0))
+    ///     }
+    /// }
+    ///
+    /// let mut app = App::new(Text(String::new()));
+    /// let sender = app.enable_ingress(2, 8, String::len)?;
+    /// sender.try_send("hello".into()).unwrap();
+    /// let Err(TrySendError::Full(chunk)) = sender.try_send(" world".into()) else {
+    ///     return Err(jilva_core::Error::Callback("expected a full queue".into()));
+    /// };
+    /// app.start(&TerminalCapabilities::conservative(1), (16, 1), Duration::ZERO)?;
+    /// app.handle_pending(Duration::ZERO)?;
+    /// sender.try_send(chunk).unwrap();
+    /// app.handle_pending(Duration::ZERO)?;
+    /// assert_eq!(app.model().0, "hello world");
+    /// # Ok::<(), jilva_core::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns a lifecycle error for zero limits, repeated configuration
+    /// or configuration after startup.
+    pub fn enable_ingress(
+        &mut self,
+        max_messages: usize,
+        max_bytes: usize,
+        payload_bytes: fn(&M::Message) -> usize,
+    ) -> Result<Sender<M::Message>> {
+        if self.state != LifecycleState::Setup || self.inbox.is_some() {
+            return Err(Error::Lifecycle(
+                "configure ingress once before startup".into(),
+            ));
+        }
+        if max_messages == 0 || max_bytes == 0 {
+            return Err(Error::Lifecycle("ingress limits must be positive".into()));
+        }
+        let (inbox, sender) = Inbox::new(max_messages, max_bytes, payload_bytes);
+        self.inbox = Some(inbox);
+        Ok(sender)
+    }
+
+    /// Sets the first one-shot deadline, relative to session start.
+    /// Subsequent deadlines can be requested with [Effects::wake_at].
+    #[must_use]
+    pub fn with_wakeup(mut self, deadline: Duration) -> Self {
+        if self.state != LifecycleState::Shutdown {
+            self.deadline = Some(deadline);
+        }
+        self
+    }
+
+    /// The scheduled application deadline, if any.
+    #[must_use]
+    pub const fn next_wakeup(&self) -> Option<Duration> {
+        self.deadline
     }
 
     /// Returns the model.
@@ -485,7 +621,56 @@ impl<M: Model> App<M> {
         if let Some(theme) = effects.take_theme() {
             self.pending_theme = Some(theme);
         }
+        if let Some(wakeup) = effects.take_wakeup() {
+            self.pending_wakeup = Some(wakeup);
+        }
         Ok((outcome, change, effects.quit_requested()))
+    }
+
+    fn begin_batch(&mut self, now: Duration) -> Result<&mut Session> {
+        self.pending_theme = None;
+        self.pending_wakeup = None;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| Error::Lifecycle("running App has no session".into()))?;
+        session.context.now = now;
+        Ok(session)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.inbox.as_ref().is_some_and(Inbox::cancelled)
+    }
+
+    fn finish_batch(&mut self, mut change: Change, quit: bool) -> Result<Vec<OutputCommand>> {
+        if quit || self.cancelled() {
+            self.pending_theme = None;
+            self.pending_wakeup = None;
+            self.deadline = None;
+            self.inbox = None;
+            self.state = LifecycleState::Shutdown;
+            return Ok(Vec::new());
+        }
+        if let Some(theme) = self.pending_theme.take() {
+            self.replace_theme(theme);
+        }
+        if self.theme_dirty {
+            change = change.max(Change::Repaint);
+        }
+        let frame = if change == Change::None {
+            #[cfg(debug_assertions)]
+            self.check_unchanged();
+            Vec::new()
+        } else {
+            self.paint()?
+        };
+        if let Some(wakeup) = self.pending_wakeup.take() {
+            self.deadline = match wakeup {
+                Wakeup::At(deadline) => Some(deadline),
+                Wakeup::Cancel => None,
+            };
+        }
+        Ok(frame)
     }
 
     /// Describes, expands components, and paints one frame; on success
@@ -597,22 +782,16 @@ impl<M: Model> Driven for App<M> {
                 self.state
             )));
         }
+        if self.cancelled() {
+            return self.finish_batch(Change::None, true);
+        }
         if let InputEvent::Key(key) = &input
             && key.kind == KeyEventKind::Release
         {
             return Ok(Vec::new());
         }
-        // A failed previous batch cannot leak a pending theme into this event.
-        self.pending_theme = None;
-        let Some(session) = self.session.as_mut() else {
-            return Err(Error::Lifecycle("running App has no session".to_string()));
-        };
-        session.context.now = now;
-        let mut change = if self.theme_dirty {
-            Change::Repaint
-        } else {
-            Change::None
-        };
+        let mut change = Change::None;
+        let session = self.begin_batch(now)?;
         if let InputEvent::Resize { cols, rows } = input {
             session.renderer.resize(cols, rows);
             session.context.size = (cols, rows);
@@ -627,6 +806,9 @@ impl<M: Model> Driven for App<M> {
                 let (_, model_change, model_quit) =
                     self.update_model(Event::from(input.clone()), &mut budget)?;
                 let broadcast = self.tree.broadcast(&input, &context, &mut budget)?;
+                if let Some(wakeup) = broadcast.wakeup {
+                    self.pending_wakeup = Some(wakeup);
+                }
                 if let Some(theme) = broadcast.theme {
                     self.pending_theme = Some(theme);
                 }
@@ -639,6 +821,9 @@ impl<M: Model> Driven for App<M> {
             InputEvent::Key(_) | InputEvent::Paste(_) => {
                 // Focused component, its ancestors, then the model.
                 let routed = self.tree.dispatch_focused(&input, &context, &mut budget)?;
+                if let Some(wakeup) = routed.wakeup {
+                    self.pending_wakeup = Some(wakeup);
+                }
                 if let Some(theme) = routed.theme {
                     self.pending_theme = Some(theme);
                 }
@@ -674,23 +859,65 @@ impl<M: Model> Driven for App<M> {
                 change = change.max(Change::Repaint);
             }
         }
-        if quit {
-            self.pending_theme = None;
-            self.state = LifecycleState::Shutdown;
+        self.finish_batch(change, quit)
+    }
+
+    fn poll_timeout(&self, now: Duration) -> Option<Duration> {
+        if self.state != LifecycleState::Running {
+            return None;
+        }
+        let timer = self.deadline.map(|deadline| deadline.saturating_sub(now));
+        let Some(inbox) = &self.inbox else {
+            return timer;
+        };
+        // The backend can wait for terminal input, but cannot be interrupted
+        // by a producer. Bound this wait only for apps with external ingress.
+        let wait = if inbox.ready() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(10)
+        };
+        Some(timer.map_or(wait, |timer| timer.min(wait)))
+    }
+
+    fn handle_pending(&mut self, now: Duration) -> Result<Vec<OutputCommand>> {
+        if self.state != LifecycleState::Running {
+            return Err(Error::Lifecycle(
+                "pending work needs a running session".into(),
+            ));
+        }
+        if self.cancelled() {
+            return self.finish_batch(Change::None, true);
+        }
+        let due = self.deadline.is_some_and(|deadline| deadline <= now);
+        let count = self
+            .inbox
+            .as_ref()
+            .map_or(0, |inbox| inbox.batch_len(Self::INGRESS_BATCH_LIMIT));
+        if !due && count == 0 {
             return Ok(Vec::new());
         }
-        if let Some(theme) = self.pending_theme.take() {
-            self.replace_theme(theme);
+        self.begin_batch(now)?;
+        let mut budget = FollowUps::new(Self::FOLLOW_UP_LIMIT);
+        let mut change = Change::None;
+        let mut quit = false;
+        if due {
+            self.deadline = None;
+            (_, change, quit) = self.update_model(Event::Wakeup(now), &mut budget)?;
         }
-        if self.theme_dirty {
-            change = change.max(Change::Repaint);
+        for _ in 0..count {
+            if quit {
+                break;
+            }
+            let Some(message) = self.inbox.as_ref().and_then(Inbox::pop) else {
+                break;
+            };
+            let (_, next, requested_quit) =
+                self.update_model(Event::Message(message), &mut budget)?;
+            change = change.max(next);
+            quit = requested_quit;
         }
-        if change == Change::None {
-            #[cfg(debug_assertions)]
-            self.check_unchanged();
-            return Ok(Vec::new());
-        }
-        self.paint()
+        self.finish_batch(change, quit)
     }
 
     fn is_finished(&self) -> bool {
@@ -1070,6 +1297,8 @@ mod component_tests {
                 Some("+") => *count += 1,
                 Some("-") => *count -= 1,
                 Some("s") => effects.send(CounterMsg::AddFive),
+                Some("t") => effects.wake_at(Duration::from_millis(50)),
+                Some("c") => effects.cancel_wakeup(),
                 Some("x") => effects.quit(),
                 _ => return Ok(Outcome::Ignored),
             }
@@ -1322,6 +1551,20 @@ mod component_tests {
         // `q` passes both components and reaches the model.
         press(&mut app, [key(b'q')]);
         assert!(app.is_finished());
+    }
+
+    #[test]
+    fn a_focused_component_can_schedule_and_cancel_the_model_deadline() {
+        let mut app = start(Screen::of(&["a"]));
+        press(&mut app, [key(b't')]);
+        assert_eq!(app.next_wakeup(), Some(Duration::from_millis(50)));
+        press(&mut app, [key(b'c')]);
+        assert_eq!(app.next_wakeup(), None);
+        assert!(
+            app.handle_pending(Duration::from_millis(50))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@
 //! (or `run` with the default `crossterm` feature). [`Component`]s placed
 //! with [`View::component`] get framework-owned state and Tab focus.
 //! Semantic [`Theme`]s provide dark/light palettes and [`StyleState`] overlays.
-//! Grid, ready-made widgets, external streaming, and recording are
-//! planned. See `docs/README.md` for the implementation and design status.
+//! Bounded external messages and scheduled wakeups are opt-in. Grid, widgets,
+//! and recording are planned. See `docs/README.md` for the implementation and design status.
 //!
 //! # A whole app
 //!
@@ -67,7 +67,9 @@ pub use jilva_core::events::{
 };
 pub use jilva_core::events::{MouseButton, MouseEvent, MouseKind, SpecialKey};
 pub use jilva_core::layout::{Align, Constraint, Direction, Layout, Rect};
-pub use jilva_core::lifecycle::{App, Context, Driven, Effects, LifecycleState, Model};
+pub use jilva_core::lifecycle::{
+    App, Context, Driven, Effects, LifecycleState, Model, Sender, TrySendError,
+};
 pub use jilva_core::motion::{Easing, Lerp, Transition};
 pub use jilva_core::output::{Ansi16Color, OutputCommand, ResolvedAttributes, ResolvedColor};
 pub use jilva_core::renderer::{
