@@ -1,6 +1,6 @@
 # Jilva project guide
 
-Updated **2026-12-31** for managed inline mode, shell scrollback and redirected output. This is the single maintained
+Updated **2026-12-31** for offline agent chat, streaming cards and approval. This is the single maintained
 design and planning document. [Quick start](../README.md#try-it) ·
 [Architecture](#architecture) · [Comparison](#framework-comparison) ·
 [Plan](#development-plan) · [Decisions](#design-decisions).
@@ -13,7 +13,7 @@ design and planning document. [Quick start](../README.md#try-it) ·
 | [Renderer](../crates/jilva-core/src/renderer.rs) | Grapheme cells, wide-glyph repair, clipping, diff, explicit damage regions, colour degradation | Runtime-generated damage; `Renderer::render` still paints and compares the whole viewport |
 | [Layout and views](../crates/jilva-core/src/view.rs) | Flex rows/columns, constraints, spans, opt-in grapheme-safe wrapping, overlays, axis padding, borders, gradients | General container measurement, language-specific line breaking, grid |
 | [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups and cancellation | Session recording and replay |
-| [Streaming text](../crates/jilva-core/src/transcript.rs) | Text height measurement, bounded transcript, cached reflow, anchored scrolling, [multiline prompt](../crates/jilva-core/src/prompt.rs) | Reusable agent cards |
+| [Streaming text](../crates/jilva-core/src/transcript.rs) | Text height measurement, bounded transcript, cached reflow, anchored scrolling, [multiline prompt](../crates/jilva-core/src/prompt.rs), bounded replies, agent cards and keyboard approval | Additional Markdown formats |
 | [Components](../crates/jilva-core/src/component.rs) | Framework-owned slots, keys, cleanup, Tab focus, bubbling | Parent messages, focus events/scopes, mouse hit-testing; configurations are boxed per description |
 | [Style](../crates/jilva-core/src/style.rs) | 14 semantic roles, dark/light themes, partial overrides, extensions, composed states, cached tier resolution, runtime switching | Configurable overlay definitions, theme-file adapters |
 | [Motion](../crates/jilva-core/src/motion.rs) | Easing, retargetable transitions, injected time, reduced-motion sampling | Automatic component and theme animation |
@@ -208,6 +208,29 @@ a clipped viewport. Enable bracketed paste explicitly on the terminal
 backend. See [streaming tests](../tests/streaming.rs) for retention,
 anchor, wrapping and editing examples.
 
+### Offline agent chat
+
+The [agent chat example](../examples/agent_chat.rs) streams a fixed greeting
+script into a seven-row inline footer. The example uses a multiline `Prompt`
+and one-shot wakeups. Esc cancels the current reply and its deadline. Completed
+blocks move to scrollback. No network, API key or filesystem changes are needed.
+
+`Reply::new(max_bytes)` accepts UTF-8 chunks up to the byte limit. An oversized
+chunk leaves the earlier text intact. `AgentCard::markdown` recognizes a single
+hash heading, dash list items and block quotes at the start of lines. The
+`code`, `tool` and `diff` constructors provide labeled blocks. Use `view` for
+themed wrapping and `plain_text` for unwrapped text in scrollback.
+
+While an `Approval` is visible, the model routes keys exclusively to its
+decision handler. A fresh unmodified `y` approves a simulated patch preview.
+Enter, Esc and `n` decline. Paste and repeats cannot approve. The application
+owns the action. Enter keeps the resulting diff in scrollback and Esc dismisses it.
+
+The same model and script run under an injected clock in the headless tests.
+`--headless` explicitly exercises the approval and preview keys. Redirected
+stdout without that flag stops at the pending request. See the
+[agent tests](../tests/agent.rs) for Unicode splits, theme roles and key handling.
+
 ### Theming contract
 
 The implementation provides 14 roles: Background, Surface, Overlay, Border,
@@ -291,7 +314,7 @@ Rust alpha. General TUIs remain supported; the streaming demo sets priorities.
 ## Development plan
 
 Each milestone is a small sequence of reviewable PRs, in dependency order.
-Milestones 1–4 are implemented. Milestones 5–7 remain planned.
+Milestones 1–5 are implemented. Milestones 6–7 remain planned.
 Visual quality is a release gate: review real renderer frames in dark/light and
 mono at wide/compact sizes, preserve focus/state through resize, and keep the
 primary action and exit visible. New widgets must meet the same baseline.
@@ -306,11 +329,11 @@ primary action and exit visible. New widgets must meet the same baseline.
 | 6 | Opt-in recording/replay adapter and regression helper | Versioned initial state fixture + capabilities, dimensions, theme, width-policy/build identity, time, ordered input/messages/completions; replay runs no live effects; two replays match frames; report first mismatching event/cell |
 | 7 | Alpha completion, measured performance, external use | Text/list/table/input/tabs/status bar and accepted grid scope; tested examples/package; platform/terminal evidence; two independently written downstream apps; migration notes and declared MSRV policy |
 
-Milestone 5 adds the offline agent chat example and reusable streaming components.
-Grow the scripted streaming example through milestones 5–6.
-Parent-message routing and focus scopes belong with interactive widgets;
-explicitly design them before approval dialogs. Generic grid and additional
-widgets may proceed after transcript prerequisites, but remain alpha gates.
+Milestone 6 adds recording and replay. Use the offline agent chat script
+as a fixture for input, deadlines, approval, cancellation and resize.
+The example uses model-owned phases for exclusive keyboard routing. Reusable
+modal dialogs inside component trees still need parent-message routing and
+focus scopes. Generic grid and additional widgets remain alpha gates.
 Moving inline/recording/approval work into alpha changes the old scope:
 record that amendment before treating the expanded release plan as accepted.
 

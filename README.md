@@ -61,6 +61,16 @@ cargo run -p jilva --example streaming --locked -- --inline
 cargo run -p jilva --example streaming --locked > transcript.txt
 ```
 
+Try the [offline agent chat](examples/agent_chat.rs) for a scripted greeting,
+code sample and simulated patch preview. Type a request and press Ctrl+S.
+Esc cancels a stream. At the approval prompt, press `y` to preview the diff
+or Enter to decline. Enter keeps a preview in scrollback. Ctrl+C quits.
+
+```sh
+cargo run -p jilva --example agent_chat --locked
+cargo run -p jilva --example agent_chat --locked -- --headless
+```
+
 For CI or a shell without an interactive terminal:
 
 ```sh
@@ -91,7 +101,8 @@ Browse [examples](examples/) for rendering, motion, and backend demonstrations;
 
 Jilva is being developed around agent-style and other streaming CLIs:
 the transcript, multiline prompt and [inline mode](docs/README.md#inline-mode-and-redirected-output)
-are available. Tool output, approvals and replayable bug reports are planned.
+are available alongside [agent cards and keyboard approval](docs/README.md#offline-agent-chat).
+Replayable bug reports are planned.
 
 For streaming data, [enable ingress](docs/README.md#external-messages-and-wakeups)
 on the app and give the sender to a producer. Use a one-shot deadline to
