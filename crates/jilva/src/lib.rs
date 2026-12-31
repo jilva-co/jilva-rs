@@ -75,6 +75,10 @@ pub use jilva_core::lifecycle::{
 pub use jilva_core::motion::{Easing, Lerp, Transition};
 pub use jilva_core::output::{Ansi16Color, OutputCommand, ResolvedAttributes, ResolvedColor};
 pub use jilva_core::prompt::{Prompt, PromptAction, PromptLimits};
+#[cfg(feature = "recording")]
+pub use jilva_core::recording::{
+    MessageCodec, Recorder, Recording, RecordingLimits, Redaction, ReplayError,
+};
 pub use jilva_core::renderer::{
     Buffer, Cell, Damage, DiffOptions, Renderer, cluster_width, diff, graphemes, redraw,
     text_width, truncate_to_width,

@@ -214,6 +214,7 @@ impl Outcome {
 ///
 /// Text payloads are owned strings; no API assigns one Unicode scalar to
 /// one terminal cell or asserts that an input string is a single grapheme.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InputEvent {
@@ -306,6 +307,7 @@ impl InputEvent {
 ///
 /// No crossterm (or any terminal-library) type leaks here: backends convert
 /// from library types into these plain-data structs inside `jilva-terminal`.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct KeyEvent {
@@ -511,6 +513,7 @@ impl KeyEvent {
 
 /// A key's reported transition. Legacy byte streams usually expose presses
 /// only; repeat/release must never be synthesised from timing guesses.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KeyEventKind {
@@ -523,6 +526,7 @@ pub enum KeyEventKind {
 }
 
 /// Key identity: printable cluster text, function keys, or named specials.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyCode {
@@ -536,6 +540,7 @@ pub enum KeyCode {
 }
 
 /// Named non-printable keys decodable from terminal input.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SpecialKey {
@@ -575,6 +580,7 @@ pub enum SpecialKey {
 ///
 /// Legacy encodings report modifiers unreliably (see [`KeyEvent`]); absent
 /// evidence is reported as not-held, never synthesised.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct KeyModifiers {
@@ -690,6 +696,7 @@ impl KeyModifiers {
 ///
 /// Position is in 0-based cells from the terminal's top-left. Only produced
 /// when the capability snapshot offers mouse support.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct MouseEvent {
@@ -785,6 +792,7 @@ impl MouseEvent {
 }
 
 /// Mouse action kind: press, release, drag, hover-move, or scroll.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MouseKind {
@@ -807,6 +815,7 @@ pub enum MouseKind {
 }
 
 /// Mouse button identity.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum MouseButton {

@@ -25,6 +25,7 @@
 /// → mono. [`ColorTier::Mono`] means "no colour at all" and is only ever
 /// selected on positive evidence (`NO_COLOR` present); the absence of
 /// evidence selects [`ColorTier::Ansi16`], not mono.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ColorTier {
@@ -67,6 +68,7 @@ impl ColorTier {
 ///
 /// Plain data: constructing a value claims nothing about the real terminal.
 /// Use [`AttrSupport::for_tier`] for the conservative tier-derived defaults.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct AttrSupport {
@@ -180,6 +182,7 @@ impl AttrSupport {
 /// [`BackgroundHint::Unknown`] means "no auto-switch": consumers keep the
 /// application theme instead of guessing (the rejected alternative of
 /// guessing from absence of evidence is deliberately avoided).
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BackgroundHint {
@@ -192,6 +195,7 @@ pub enum BackgroundHint {
 }
 
 /// Colour domain of a capability snapshot.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ColorProfile {
@@ -254,6 +258,7 @@ impl ColorProfile {
 /// from `Tab`, `Ctrl+M` from `Enter`). Platform input APIs may report key kinds
 /// even without negotiated enhanced identity. See
 /// `jilva-core/src/events.rs` for the documented degradation rules.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KeyEncoding {
@@ -271,6 +276,7 @@ pub enum KeyEncoding {
 /// conservative defaults. Color support implies no input support. Changing
 /// profile data does not reconfigure a terminal; input mode changes require
 /// a fresh session until an explicit reconfiguration protocol exists.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct InputProfile {
@@ -336,6 +342,7 @@ impl InputProfile {
 /// No alternate screen or resize reporting is assumed before setup. A
 /// successful query establishes geometry; consumed resize events update
 /// geometry and the containing snapshot's screen version.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ScreenProfile {
@@ -404,6 +411,7 @@ impl ScreenProfile {
 /// `screen_version`) start at 1 for a fresh detection; a refresh bumps (by
 /// exactly one, saturating) only the domains whose values changed, so the
 /// loop can tell which domains moved without comparing every field.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TerminalCapabilities {

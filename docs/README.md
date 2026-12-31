@@ -1,6 +1,6 @@
 # Jilva project guide
 
-Updated **2026-12-31** for offline agent chat, streaming cards and approval. This is the single maintained
+Updated **2026-12-31** for opt-in session recording and replay. This is the single maintained
 design and planning document. [Quick start](../README.md#try-it) ·
 [Architecture](#architecture) · [Comparison](#framework-comparison) ·
 [Plan](#development-plan) · [Decisions](#design-decisions).
@@ -9,10 +9,10 @@ design and planning document. [Quick start](../README.md#try-it) ·
 
 | Area | Working now | Missing |
 | --- | --- | --- |
-| [Terminal](../crates/jilva-terminal/src/backend.rs) | Optional Crossterm, typed input/output, cleanup, capability snapshots, fault-injecting test backend, inline footer, shell scrollback and plain text | Session recording and replay |
+| [Terminal](../crates/jilva-terminal/src/backend.rs) | Optional Crossterm, typed input/output, cleanup, capability snapshots, fault-injecting test backend, inline footer, shell scrollback and plain text | Physical emulator verification |
 | [Renderer](../crates/jilva-core/src/renderer.rs) | Grapheme cells, wide-glyph repair, clipping, diff, explicit damage regions, colour degradation | Runtime-generated damage; `Renderer::render` still paints and compares the whole viewport |
 | [Layout and views](../crates/jilva-core/src/view.rs) | Flex rows/columns, constraints, spans, opt-in grapheme-safe wrapping, overlays, axis padding, borders, gradients | General container measurement, language-specific line breaking, grid |
-| [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups and cancellation | Session recording and replay |
+| [Runtime](../crates/jilva-core/src/lifecycle/app.rs) | `Model`, `App`, FIFO follow-ups, ignored-event fast path, injected time, bounded ingress, one-shot wakeups, cancellation and opt-in recording and replay | Application-specific codecs and replay factories |
 | [Streaming text](../crates/jilva-core/src/transcript.rs) | Text height measurement, bounded transcript, cached reflow, anchored scrolling, [multiline prompt](../crates/jilva-core/src/prompt.rs), bounded replies, agent cards and keyboard approval | Additional Markdown formats |
 | [Components](../crates/jilva-core/src/component.rs) | Framework-owned slots, keys, cleanup, Tab focus, bubbling | Parent messages, focus events/scopes, mouse hit-testing; configurations are boxed per description |
 | [Style](../crates/jilva-core/src/style.rs) | 14 semantic roles, dark/light themes, partial overrides, extensions, composed states, cached tier resolution, runtime switching | Configurable overlay definitions, theme-file adapters |
@@ -20,7 +20,7 @@ design and planning document. [Quick start](../README.md#try-it) ·
 
 Studio exercises component-owned state, adjustable layout, Unicode wrapping,
 focus, and resizing in a monochrome workbench; counters provide smaller examples.
-Scripted output equality is tested; no session file recorder/replayer exists.
+The optional `recording` feature captures driver batches and verifies typed commands and rendered cells.
 See [app tests](../tests/app_runtime.rs), [component tests](../tests/components.rs),
 and [render tests](../tests/render_pipeline.rs) for executable evidence.
 
@@ -34,7 +34,8 @@ app -> jilva -> jilva-core
 
 - `jilva` curates the public API; behaviour belongs in core or terminal.
 - Core has no terminal I/O, environment reads, OS branching, clock reads, or
-  executor. Its only external dependencies are the two Unicode authorities.
+  executor. Its default build depends on the two Unicode authorities. The optional
+  recording feature uses Serde and serde_json for versioned session files.
 - Terminal owns detection, session resources, the clock, and the event pump.
   It drives the opaque `Driven` interface; it never inspects app/component state.
 - State and capability data flow explicitly. Models and slots need no universal
@@ -238,6 +239,42 @@ The same model and script run under an injected clock in the headless tests.
 stdout without that flag stops at the pending request. See the
 [agent tests](../tests/agent.rs) for Unicode splits, theme roles and key handling.
 
+### Session recording and replay
+
+Enable the `recording` feature on `jilva`. The adapter wraps an unstarted
+`App` and implements `Driven`, so it works with the existing drivers and
+the headless backend. The app supplies a build identifier, initial fixture
+bytes and a `MessageCodec` for external messages. Include any seeds or
+initial service results in the fixture. The factory must restore the initial
+model and theme without starting workers or connecting to live services.
+
+`Recorder::finish` returns a `Recording`. The application chooses where to
+store `as_bytes()`. The UTF-8 JSON lines contain a versioned header with
+the build, width policy, initial fixture, theme, capabilities, dimensions
+and deadline. Each subsequent batch records time, typed input or delivered
+messages, wakeups, cancellation, output commands, the resulting cell grid,
+the next deadline and shutdown state. A footer checks the batch count.
+Cell runs share a style table. Local follow-ups run again through the model.
+
+`Recording::from_bytes` validates the file and resource limits before the
+factory runs. `replay` feeds the same runtime with recorded time and messages
+without terminal I/O, system clock reads or live producers. It returns the
+verified app or a `ReplayError::Divergence` with the first batch, event and
+cell when applicable. Batch zero is startup. Coordinates are zero-based.
+The replay factory and callbacks must be deterministic and side-effect free.
+
+The default ceilings are 16 MiB, 10,000 batches and 200,000 cells per viewport.
+Capture failures surface at `finish` while the live session continues.
+Recordings can contain pasted text, prompts, messages and rendered output.
+`Recording::redact` lets an app replace fixture bytes, input or message
+payloads and regenerate the expected commands and cells in a new session.
+
+The [offline agent](../examples/agent_chat/recording.rs) records a real
+interactive session with `--record PATH` or a deterministic script with
+`--headless --record PATH`. It creates a new file only. `--replay PATH`
+checks the file without a terminal. See the [replay tests](../tests/replay.rs)
+for repeated playback, cancellation, malformed data and divergence reports.
+
 ### Theming contract
 
 The implementation provides 14 roles: Background, Surface, Overlay, Border,
@@ -321,7 +358,7 @@ Rust alpha. General TUIs remain supported; the streaming demo sets priorities.
 ## Development plan
 
 Each milestone is a small sequence of reviewable PRs, in dependency order.
-Milestones 1–5 are implemented. Milestones 6–7 remain planned.
+Milestones 1–6 are implemented. Milestone 7 remains planned.
 Visual quality is a release gate: review real renderer frames in dark/light and
 mono at wide/compact sizes, preserve focus/state through resize, and keep the
 primary action and exit visible. New widgets must meet the same baseline.
@@ -336,8 +373,8 @@ primary action and exit visible. New widgets must meet the same baseline.
 | 6 | Opt-in recording/replay adapter and regression helper | Versioned initial state fixture + capabilities, dimensions, theme, width-policy/build identity, time, ordered input/messages/completions; replay runs no live effects; two replays match frames; report first mismatching event/cell |
 | 7 | Alpha completion, measured performance, external use | Text/list/table/input/tabs/status bar and accepted grid scope; tested examples/package; platform/terminal evidence; two independently written downstream apps; migration notes and declared MSRV policy |
 
-Milestone 6 adds recording and replay. Use the offline agent chat script
-as a fixture for input, deadlines, approval, cancellation and resize.
+Milestone 7 covers alpha completion, performance measurements and external use.
+The offline agent chat fixture covers input, deadlines, approval, cancellation and resize.
 The example uses model-owned phases for exclusive keyboard routing. Reusable
 modal dialogs inside component trees still need parent-message routing and
 focus scopes. Generic grid and additional widgets remain alpha gates.
@@ -348,12 +385,11 @@ Profile long unfinished lines and cache overflow before optimizing further.
 The 100,000-append regression checks retained counts and viewport behavior.
 It does not measure peak memory or satisfy the streaming latency targets.
 
-Recording is explicitly enabled by the app; no automatic collection/upload.
+Recording is explicitly enabled by the app and stored by the caller.
 An app supplies its initial fixture and message codec; record external results
 and nondeterministic inputs, including seeds when used. Exact replay applies to
 the same build/profile and recorded boundary, not arbitrary user code or terminal
-pixels. Offer redaction and size limits; a redacted fixture needs its own expected
-frames. Never promise an original-session match after changing its inputs.
+pixels. Redaction generates fresh expected frames for the edited inputs.
 
 ## Performance and release evidence
 
@@ -421,6 +457,7 @@ Keep checks in [CONTRIBUTING.md](../CONTRIBUTING.md) and API examples in rustdoc
 | This plan | Proposed, 2026-10-17 | Priorities and gates above; no new feature acceptance implied |
 | Theme integration | Implemented, review pending, 2026-10-17 | Preserve Selected alias; Context shares a resolved cache via Clone; fixed default transforms; no new dependencies |
 | External messages and wakeups | Implemented, review pending, 2026-12-31 | Bounded ingress and model wakeups extend the runtime draft. No executor or new dependencies. |
+| Session recording and replay | Implemented, review pending | Opt-in Serde JSON lines at the driver seam, versioned app fixtures, delivered messages and cell-level regression checks. |
 | Streaming text and prompt | Implemented, review pending, 2026-12-31 | Text measurement, bounded source-indexed reflow, anchored scrolling, editor and update geometry. No new dependencies. |
 
 Keep future proposals in PR descriptions: problem, contract, alternatives,

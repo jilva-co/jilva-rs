@@ -16,7 +16,7 @@ component state, responsive layout, and Unicode text.
 runtime, components, and semantic dark/light themes work. Apps can opt into
 bounded external messages and one-shot wakeups. A scrolling transcript and
 multiline prompt are available. Inline mode supports shell scrollback and
-plain text on redirected stdout. Session recording is planned.
+plain text on redirected stdout. Opt-in session recording and replay are available.
 
 **[Project guide and development plan](docs/README.md)** — current capabilities,
 architecture, framework comparison, milestones, and design decisions in one file.
@@ -71,6 +71,15 @@ Use `--inline` for shell scrollback.
 cargo run -p jilva --example agent_chat --locked
 cargo run -p jilva --example agent_chat --locked -- --inline
 cargo run -p jilva --example agent_chat --locked -- --headless
+```
+
+Record a scripted session to a new file and replay it without a terminal.
+The [recording guide](docs/README.md#session-recording-and-replay) covers
+the file format, limits and redaction.
+
+```sh
+cargo run -p jilva --features recording --example agent_chat --locked -- --headless --record chat.jsonl
+cargo run -p jilva --features recording --example agent_chat --locked -- --replay chat.jsonl
 ```
 
 For CI or a shell without an interactive terminal:

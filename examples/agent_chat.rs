@@ -1,6 +1,9 @@
 //! Offline agent chat. Run with --headless for a deterministic keyboard script.
 //! The simulated tool only returns an in-memory patch.
 
+#[cfg(feature = "recording")]
+#[path = "agent_chat/recording.rs"]
+mod recording;
 #[path = "agent_chat/screen.rs"]
 mod screen;
 
@@ -247,8 +250,8 @@ impl Model for Chat {
 }
 
 // Drive the same model, key handling and deadlines without a terminal or sleep.
-struct Script {
-    app: App<Chat>,
+struct Script<D = App<Chat>> {
+    app: D,
     now: Duration,
     transcript: Transcript,
 }
@@ -259,7 +262,19 @@ impl Script {
     }
 
     fn with_mode(inline: bool, size: (u16, u16)) -> jilva::Result<Self> {
-        let mut app = App::new(Chat::new(inline)).with_theme(screen::theme(false));
+        let app = App::new(Chat::new(inline)).with_theme(screen::theme(false));
+        Self::start(app, inline, size)
+    }
+
+    fn run(approve: bool) -> jilva::Result<Transcript> {
+        let mut script = Self::new()?;
+        script.play(approve)?;
+        Ok(script.transcript)
+    }
+}
+
+impl<D: Driven> Script<D> {
+    fn start(mut app: D, inline: bool, size: (u16, u16)) -> jilva::Result<Self> {
         let mut profile = TestDoubleBackend::full_profile();
         profile.screen = jilva::ScreenProfile::new(!inline, true)
             .with_size(size.0, size.1)
@@ -295,43 +310,64 @@ impl Script {
     }
 
     fn drain(&mut self) -> jilva::Result<()> {
-        while let Some(deadline) = self.app.next_wakeup() {
-            self.now = self.now.max(deadline);
+        while let Some(wait) = self.app.poll_timeout(self.now) {
+            self.now = self.now.saturating_add(wait);
             let frame = self.app.handle_pending(self.now)?;
             self.record(frame);
         }
         Ok(())
     }
 
-    fn run(approve: bool) -> jilva::Result<Transcript> {
-        let mut script = Self::new()?;
-        script.submit()?;
-        script.drain()?;
+    fn play(&mut self, approve: bool) -> jilva::Result<()> {
+        self.submit()?;
+        self.drain()?;
         if approve {
-            script.input(TestDoubleBackend::key('y'))?;
-            script.input(TestDoubleBackend::enter_key())?;
+            self.input(TestDoubleBackend::key('y'))?;
+            self.input(TestDoubleBackend::enter_key())?;
         }
-        Ok(script.transcript)
+        Ok(())
     }
 }
 
+#[cfg(feature = "crossterm")]
+fn interactive<D: Driven>(app: D, inline: bool) -> jilva::Result<D> {
+    if inline {
+        return jilva::run_inline(app, ROWS);
+    }
+    let mut backend = jilva::CrosstermBackend::with_options(jilva::BackendOptions {
+        bracketed_paste: true,
+        ..Default::default()
+    });
+    jilva::run_with(&mut backend, app)
+}
+
 fn main() -> jilva::Result<()> {
-    let headless = std::env::args().any(|arg| arg == "--headless");
-    #[cfg(feature = "crossterm")]
-    if !headless && io::stdout().is_terminal() {
-        let inline = std::env::args().any(|arg| arg == "--inline");
-        let app = App::new(Chat::new(inline)).with_theme(screen::theme(false));
-        if inline {
-            jilva::run_inline(app, ROWS)?;
-        } else {
-            let mut backend = jilva::CrosstermBackend::with_options(jilva::BackendOptions {
-                bracketed_paste: true,
-                ..Default::default()
-            });
-            jilva::run_with(&mut backend, app)?;
-        }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let headless = args.iter().any(|arg| arg == "--headless");
+    let inline = args.iter().any(|arg| arg == "--inline");
+    #[cfg(feature = "recording")]
+    if recording::command(&args, headless, inline)? {
         return Ok(());
     }
+    #[cfg(not(feature = "recording"))]
+    if args
+        .iter()
+        .any(|arg| arg == "--record" || arg == "--replay")
+    {
+        return Err(jilva::Error::Callback(
+            "enable the recording feature for --record or --replay".into(),
+        ));
+    }
+    #[cfg(feature = "crossterm")]
+    if !headless && io::stdout().is_terminal() {
+        interactive(
+            App::new(Chat::new(inline)).with_theme(screen::theme(false)),
+            inline,
+        )?;
+        return Ok(());
+    }
+    #[cfg(not(feature = "crossterm"))]
+    let _ = inline;
     let transcript = Script::run(headless)?;
     write_plain(&mut io::stdout().lock(), &transcript)?;
     Ok(())

@@ -205,7 +205,29 @@ impl Default for Theme {
     }
 }
 
+#[cfg(feature = "recording")]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ThemeSnapshot {
+    name: String,
+    tokens: [ResolvedAttributes; 14],
+    extensions: BTreeMap<String, ResolvedAttributes>,
+}
+
 impl Theme {
+    #[cfg(feature = "recording")]
+    pub(crate) fn snapshot(&self) -> ThemeSnapshot {
+        ThemeSnapshot {
+            name: self.0.name.to_owned(),
+            tokens: self.0.tokens,
+            extensions: self
+                .0
+                .extensions
+                .iter()
+                .map(|(&name, &attrs)| (name.to_owned(), attrs))
+                .collect(),
+        }
+    }
+
     /// The monochrome dark theme, also the default. Status roles use neutral
     /// ink; applications should give statuses explicit labels or symbols.
     #[must_use]
