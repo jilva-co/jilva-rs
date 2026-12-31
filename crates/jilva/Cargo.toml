@@ -10,6 +10,7 @@ description = "Public facade for the Jilva terminal UI framework"
 [features]
 default = ["crossterm"]
 crossterm = ["jilva-terminal/crossterm"]
+recording = ["jilva-core/recording"]
 
 [dependencies]
 jilva-core = { version = "0.0.0", path = "../jilva-core" }
@@ -99,6 +100,11 @@ path = "../../tests/ingress.rs"
 [[test]]
 name = "streaming"
 path = "../../tests/streaming.rs"
+
+[[test]]
+name = "replay"
+path = "../../tests/replay.rs"
+required-features = ["recording"]
 
 [[test]]
 name = "agent"

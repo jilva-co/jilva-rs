@@ -23,6 +23,8 @@ pub mod lifecycle;
 pub mod motion;
 pub mod output;
 pub mod prompt;
+#[cfg(feature = "recording")]
+pub mod recording;
 pub mod renderer;
 pub mod style;
 mod text;

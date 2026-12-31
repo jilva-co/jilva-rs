@@ -22,6 +22,7 @@ use std::io;
 ///
 /// Additive-only evolution: new variants may be added; existing variants
 /// keep their shape.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OutputCommand {
@@ -213,6 +214,7 @@ impl OutputCommand {
 /// Plain data over core-owned colour/attr types — never style tokens, never
 /// ANSI bytes. Resolution (token → attributes) is a pure core function owned
 /// by the theme track; the backend applies what it is given.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ResolvedAttributes {
@@ -321,6 +323,7 @@ impl ResolvedAttributes {
 }
 
 /// A resolved colour value: what the backend turns into escape bytes.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ResolvedColor {
@@ -458,6 +461,7 @@ impl ResolvedColor {
 }
 
 /// The 16 ANSI colours, in standard palette order.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Ansi16Color {

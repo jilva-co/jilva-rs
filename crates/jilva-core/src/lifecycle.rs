@@ -11,6 +11,8 @@ mod ingress;
 mod tree;
 
 pub use app::{App, Context, Driven, Effects, Model};
+#[cfg(feature = "recording")]
+pub(crate) use app::{Boundary, Cancellation, INGRESS_BATCH_LIMIT};
 pub(crate) use app::{FollowUps, Wakeup};
 pub use ingress::{Sender, TrySendError};
 

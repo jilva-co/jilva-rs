@@ -442,6 +442,33 @@ pub trait Driven {
     fn is_finished(&self) -> bool;
 }
 
+// A recorder observes delivered messages, never queue contents. Replay can
+// inject a cancellation at the same boundary, including during an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) enum Cancellation {
+    #[default]
+    None,
+    Before,
+    After,
+}
+
+pub(crate) struct Boundary<'a, M> {
+    pub(crate) message: Option<&'a mut dyn FnMut(&M)>,
+    pub(crate) cancellation: Cancellation,
+    pub(crate) woke: bool,
+}
+
+impl<M> Default for Boundary<'_, M> {
+    fn default() -> Self {
+        Self {
+            message: None,
+            cancellation: Cancellation::None,
+            woke: false,
+        }
+    }
+}
+
 /// The per-session part of the runtime: renderer plus current context.
 struct Session {
     renderer: Renderer,
@@ -480,13 +507,15 @@ pub struct App<M: Model> {
     last_frame: Option<(View, Context)>,
 }
 
+pub(crate) const INGRESS_BATCH_LIMIT: usize = 64;
+
 impl<M: Model> App<M> {
     /// Follow-up messages processed per input or pending batch before
     /// [`Error::UpdateOverflow`] is reported instead of hanging.
     pub const FOLLOW_UP_LIMIT: usize = 1024;
 
     /// Maximum external messages serviced between terminal input checks.
-    pub const INGRESS_BATCH_LIMIT: usize = 64;
+    pub const INGRESS_BATCH_LIMIT: usize = INGRESS_BATCH_LIMIT;
 
     /// Wraps a model. Nothing runs until [`Driven::start`].
     #[must_use]
@@ -636,6 +665,167 @@ impl<M: Model> App<M> {
         self.state
     }
 
+    #[cfg(feature = "recording")]
+    pub(crate) fn screen(&self) -> Option<&crate::Buffer> {
+        self.session
+            .as_ref()
+            .map(|session| session.renderer.front_buffer())
+    }
+
+    #[cfg(feature = "recording")]
+    pub(crate) fn has_ingress(&self) -> bool {
+        self.inbox.is_some()
+    }
+
+    pub(crate) fn dispatch(
+        &mut self,
+        input: InputEvent,
+        now: Duration,
+        boundary: &mut Boundary<'_, M::Message>,
+    ) -> Result<Vec<OutputCommand>> {
+        if self.state != LifecycleState::Running {
+            return Err(Error::Lifecycle(format!(
+                "App::handle needs a running session, found {:?}",
+                self.state
+            )));
+        }
+        if self.cancelled() || boundary.cancellation == Cancellation::Before {
+            boundary.cancellation = Cancellation::Before;
+            return self.finish_batch(Change::None, true, boundary);
+        }
+        if let InputEvent::Key(key) = &input
+            && key.kind == KeyEventKind::Release
+        {
+            return Ok(Vec::new());
+        }
+        let mut change = Change::None;
+        let session = self.begin_batch(now)?;
+        if let InputEvent::Resize { cols, rows } = input {
+            // A physical resize can move an inline footer even when its
+            // capped dimensions stay the same.
+            if !session.context.capabilities.screen.alternate_screen {
+                session.renderer.invalidate();
+            }
+            session.renderer.resize(cols, rows);
+            session.context.size = (cols, rows);
+            change = Change::Layout;
+        }
+        let context = session.context.clone();
+        let mut budget = FollowUps::new(Self::FOLLOW_UP_LIMIT);
+
+        let (consumed, routed_change, mut quit) = match &input {
+            InputEvent::Resize { .. } => {
+                // Parents before children: the model, then every component.
+                let (_, model_change, model_quit) =
+                    self.update_model(Event::from(input.clone()), &mut budget)?;
+                let broadcast = self.tree.broadcast(&input, &context, &mut budget)?;
+                self.pending_commits.extend(broadcast.commits);
+                if let Some(wakeup) = broadcast.wakeup {
+                    self.pending_wakeup = Some(wakeup);
+                }
+                if let Some(theme) = broadcast.theme {
+                    self.pending_theme = Some(theme);
+                }
+                (
+                    true,
+                    model_change.max(broadcast.change),
+                    model_quit || broadcast.quit,
+                )
+            }
+            InputEvent::Key(_) | InputEvent::Paste(_) => {
+                // Focused component, its ancestors, then the model.
+                let routed = self.tree.dispatch_focused(&input, &context, &mut budget)?;
+                self.pending_commits.extend(routed.commits);
+                if let Some(wakeup) = routed.wakeup {
+                    self.pending_wakeup = Some(wakeup);
+                }
+                if let Some(theme) = routed.theme {
+                    self.pending_theme = Some(theme);
+                }
+                if routed.consumed {
+                    (true, routed.change, routed.quit)
+                } else {
+                    let (outcome, model_change, model_quit) =
+                        self.update_model(Event::from(input.clone()), &mut budget)?;
+                    (
+                        outcome.is_consumed(),
+                        routed.change.max(model_change),
+                        routed.quit || model_quit,
+                    )
+                }
+            }
+            InputEvent::Mouse(_) | InputEvent::Focus(_) => {
+                // No hit-testing yet: mouse and terminal focus go to the model.
+                let (outcome, model_change, model_quit) =
+                    self.update_model(Event::from(input.clone()), &mut budget)?;
+                (outcome.is_consumed(), model_change, model_quit)
+            }
+        };
+        change = change.max(routed_change);
+        if !consumed
+            && !quit
+            && let InputEvent::Key(key) = &input
+        {
+            if key.is_ctrl("c") {
+                quit = true;
+            } else if let Some(forward) = focus_direction(key)
+                && self.tree.move_focus(forward)
+            {
+                change = change.max(Change::Repaint);
+            }
+        }
+        self.finish_batch(change, quit, boundary)
+    }
+
+    pub(crate) fn service(
+        &mut self,
+        now: Duration,
+        boundary: &mut Boundary<'_, M::Message>,
+    ) -> Result<Vec<OutputCommand>> {
+        if self.state != LifecycleState::Running {
+            return Err(Error::Lifecycle(
+                "pending work needs a running session".into(),
+            ));
+        }
+        if self.cancelled() || boundary.cancellation == Cancellation::Before {
+            boundary.cancellation = Cancellation::Before;
+            return self.finish_batch(Change::None, true, boundary);
+        }
+        let due = self.deadline.is_some_and(|deadline| deadline <= now);
+        let count = self
+            .inbox
+            .as_ref()
+            .map_or(0, |inbox| inbox.batch_len(Self::INGRESS_BATCH_LIMIT));
+        if !due && count == 0 {
+            return Ok(Vec::new());
+        }
+        self.begin_batch(now)?;
+        let mut budget = FollowUps::new(Self::FOLLOW_UP_LIMIT);
+        let mut change = Change::None;
+        let mut quit = false;
+        if due {
+            boundary.woke = true;
+            self.deadline = None;
+            (_, change, quit) = self.update_model(Event::Wakeup(now), &mut budget)?;
+        }
+        for _ in 0..count {
+            if quit {
+                break;
+            }
+            let Some(message) = self.inbox.as_ref().and_then(Inbox::pop) else {
+                break;
+            };
+            if let Some(observe) = &mut boundary.message {
+                observe(&message);
+            }
+            let (_, next, requested_quit) =
+                self.update_model(Event::Message(message), &mut budget)?;
+            change = change.max(next);
+            quit = requested_quit;
+        }
+        self.finish_batch(change, quit, boundary)
+    }
+
     /// Runs one model update plus its follow-ups: the original event's
     /// outcome, the batch's change class, and whether it asked to quit.
     fn update_model(
@@ -683,9 +873,17 @@ impl<M: Model> App<M> {
         self.inbox.as_ref().is_some_and(Inbox::cancelled)
     }
 
-    fn finish_batch(&mut self, mut change: Change, quit: bool) -> Result<Vec<OutputCommand>> {
+    fn finish_batch(
+        &mut self,
+        mut change: Change,
+        quit: bool,
+        boundary: &mut Boundary<'_, M::Message>,
+    ) -> Result<Vec<OutputCommand>> {
         let mut commands = std::mem::take(&mut self.pending_commits);
-        if quit || self.cancelled() {
+        if !quit && self.cancelled() {
+            boundary.cancellation = Cancellation::After;
+        }
+        if quit || boundary.cancellation == Cancellation::After {
             self.pending_theme = None;
             self.pending_wakeup = None;
             self.deadline = None;
@@ -829,97 +1027,7 @@ impl<M: Model> Driven for App<M> {
     }
 
     fn handle(&mut self, input: InputEvent, now: Duration) -> Result<Vec<OutputCommand>> {
-        if self.state != LifecycleState::Running {
-            return Err(Error::Lifecycle(format!(
-                "App::handle needs a running session, found {:?}",
-                self.state
-            )));
-        }
-        if self.cancelled() {
-            return self.finish_batch(Change::None, true);
-        }
-        if let InputEvent::Key(key) = &input
-            && key.kind == KeyEventKind::Release
-        {
-            return Ok(Vec::new());
-        }
-        let mut change = Change::None;
-        let session = self.begin_batch(now)?;
-        if let InputEvent::Resize { cols, rows } = input {
-            // A physical resize can move an inline footer even when its
-            // capped dimensions stay the same.
-            if !session.context.capabilities.screen.alternate_screen {
-                session.renderer.invalidate();
-            }
-            session.renderer.resize(cols, rows);
-            session.context.size = (cols, rows);
-            change = Change::Layout;
-        }
-        let context = session.context.clone();
-        let mut budget = FollowUps::new(Self::FOLLOW_UP_LIMIT);
-
-        let (consumed, routed_change, mut quit) = match &input {
-            InputEvent::Resize { .. } => {
-                // Parents before children: the model, then every component.
-                let (_, model_change, model_quit) =
-                    self.update_model(Event::from(input.clone()), &mut budget)?;
-                let broadcast = self.tree.broadcast(&input, &context, &mut budget)?;
-                self.pending_commits.extend(broadcast.commits);
-                if let Some(wakeup) = broadcast.wakeup {
-                    self.pending_wakeup = Some(wakeup);
-                }
-                if let Some(theme) = broadcast.theme {
-                    self.pending_theme = Some(theme);
-                }
-                (
-                    true,
-                    model_change.max(broadcast.change),
-                    model_quit || broadcast.quit,
-                )
-            }
-            InputEvent::Key(_) | InputEvent::Paste(_) => {
-                // Focused component, its ancestors, then the model.
-                let routed = self.tree.dispatch_focused(&input, &context, &mut budget)?;
-                self.pending_commits.extend(routed.commits);
-                if let Some(wakeup) = routed.wakeup {
-                    self.pending_wakeup = Some(wakeup);
-                }
-                if let Some(theme) = routed.theme {
-                    self.pending_theme = Some(theme);
-                }
-                if routed.consumed {
-                    (true, routed.change, routed.quit)
-                } else {
-                    let (outcome, model_change, model_quit) =
-                        self.update_model(Event::from(input.clone()), &mut budget)?;
-                    (
-                        outcome.is_consumed(),
-                        routed.change.max(model_change),
-                        routed.quit || model_quit,
-                    )
-                }
-            }
-            InputEvent::Mouse(_) | InputEvent::Focus(_) => {
-                // No hit-testing yet: mouse and terminal focus go to the model.
-                let (outcome, model_change, model_quit) =
-                    self.update_model(Event::from(input.clone()), &mut budget)?;
-                (outcome.is_consumed(), model_change, model_quit)
-            }
-        };
-        change = change.max(routed_change);
-        if !consumed
-            && !quit
-            && let InputEvent::Key(key) = &input
-        {
-            if key.is_ctrl("c") {
-                quit = true;
-            } else if let Some(forward) = focus_direction(key)
-                && self.tree.move_focus(forward)
-            {
-                change = change.max(Change::Repaint);
-            }
-        }
-        self.finish_batch(change, quit)
+        self.dispatch(input, now, &mut Boundary::default())
     }
 
     fn poll_timeout(&self, now: Duration) -> Option<Duration> {
@@ -941,43 +1049,7 @@ impl<M: Model> Driven for App<M> {
     }
 
     fn handle_pending(&mut self, now: Duration) -> Result<Vec<OutputCommand>> {
-        if self.state != LifecycleState::Running {
-            return Err(Error::Lifecycle(
-                "pending work needs a running session".into(),
-            ));
-        }
-        if self.cancelled() {
-            return self.finish_batch(Change::None, true);
-        }
-        let due = self.deadline.is_some_and(|deadline| deadline <= now);
-        let count = self
-            .inbox
-            .as_ref()
-            .map_or(0, |inbox| inbox.batch_len(Self::INGRESS_BATCH_LIMIT));
-        if !due && count == 0 {
-            return Ok(Vec::new());
-        }
-        self.begin_batch(now)?;
-        let mut budget = FollowUps::new(Self::FOLLOW_UP_LIMIT);
-        let mut change = Change::None;
-        let mut quit = false;
-        if due {
-            self.deadline = None;
-            (_, change, quit) = self.update_model(Event::Wakeup(now), &mut budget)?;
-        }
-        for _ in 0..count {
-            if quit {
-                break;
-            }
-            let Some(message) = self.inbox.as_ref().and_then(Inbox::pop) else {
-                break;
-            };
-            let (_, next, requested_quit) =
-                self.update_model(Event::Message(message), &mut budget)?;
-            change = change.max(next);
-            quit = requested_quit;
-        }
-        self.finish_batch(change, quit)
+        self.service(now, &mut Boundary::default())
     }
 
     fn is_finished(&self) -> bool {

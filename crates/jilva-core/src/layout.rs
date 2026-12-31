@@ -12,6 +12,7 @@
 /// `(x, y)` is the top-left cell; `width` and `height` are cell counts.
 /// Fractional remainders and constraint solving are future work — this type
 /// only names *where* a laid-out region is, honestly and without clamping.
+#[cfg_attr(feature = "recording", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rect {
     /// Left column, in cells from the terminal's left edge.

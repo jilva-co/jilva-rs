@@ -33,6 +33,11 @@ a design amendment (see [design decisions](docs/README.md#design-decisions)).
 
 ### Added
 
+- Milestone 6: the opt-in `recording` feature adds `Recorder`, `Recording`,
+  `MessageCodec` and `ReplayError`. Versioned fixtures retain input, time,
+  message deliveries, commands and cells. Replay locates the first mismatch.
+  The offline agent supports `--record PATH` and `--replay PATH`.
+
 - Milestone 5: the offline [agent chat](examples/agent_chat.rs) streams a
   bounded `Reply` and displays Markdown, code, tool and diff blocks with
   `AgentCard`. `Approval` handles explicit keyboard decisions. The example
