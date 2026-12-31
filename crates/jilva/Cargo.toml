@@ -48,6 +48,11 @@ name = "motion_demo"
 path = "../../examples/motion_demo.rs"
 
 [[example]]
+name = "agent_chat"
+path = "../../examples/agent_chat.rs"
+test = true
+
+[[example]]
 name = "streaming"
 path = "../../examples/streaming.rs"
 test = true
@@ -94,6 +99,10 @@ path = "../../tests/ingress.rs"
 [[test]]
 name = "streaming"
 path = "../../tests/streaming.rs"
+
+[[test]]
+name = "agent"
+path = "../../tests/agent.rs"
 
 [[test]]
 name = "inline"

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod agent;
 pub mod capabilities;
 pub mod component;
 pub mod error;
@@ -28,6 +29,7 @@ mod text;
 pub mod transcript;
 pub mod view;
 
+pub use agent::{AgentCard, Approval, Decision, Reply};
 pub use capabilities::{
     AttrSupport, BackgroundHint, ColorProfile, ColorTier, InputProfile, KeyEncoding, ScreenProfile,
     TerminalCapabilities, background_from_colorfgbg, color_tier_from_env, no_color_active,

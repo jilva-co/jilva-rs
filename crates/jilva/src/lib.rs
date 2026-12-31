@@ -61,6 +61,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub use jilva_core::agent::{AgentCard, Approval, Decision, Reply};
 pub use jilva_core::component::{Component, ComponentId, Key};
 pub use jilva_core::error::{Error, Result};
 pub use jilva_core::events::{
