@@ -83,6 +83,10 @@ name = "app_runtime"
 path = "../../tests/app_runtime.rs"
 
 [[test]]
+name = "ingress"
+path = "../../tests/ingress.rs"
+
+[[test]]
 name = "components"
 path = "../../tests/components.rs"
 

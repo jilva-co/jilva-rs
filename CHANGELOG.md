@@ -33,6 +33,16 @@ a design amendment (see [design decisions](docs/README.md#design-decisions)).
 
 ### Added
 
+- Milestone 2: opt-in bounded external messages via `App::enable_ingress`
+  and `Sender::try_send`. Queue limits cover count and measured payload bytes.
+  Full and disconnected results return the message. Cancellation disconnects
+  producers and stops the app. A driver turn checks input, then handles a due
+  wakeup and up to 64 external messages with a single paint.
+- One-shot deadlines via `App::with_wakeup`, `Effects::wake_at` and
+  `Effects::cancel_wakeup`. `Event::Wakeup` delivers injected session time.
+  `Driven` has default methods for wait bounds and pending work. Existing
+  drivers can opt in by using these methods. See the [runtime guide](docs/README.md#external-messages-and-wakeups).
+
 - `View::wrap` with span-preserving ASCII-space/grapheme wrapping;
   `View::padding_xy` and `Rect::inner_xy` for balanced terminal-cell spacing.
 - Offline Jilva Studio is a working framework playground: a component-owned

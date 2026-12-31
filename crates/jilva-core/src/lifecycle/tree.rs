@@ -10,10 +10,10 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use crate::component::{ComponentNode, ErasedComponent, Path, Segment};
+use crate::component::{ComponentNode, Delivered, ErasedComponent, Path, Segment};
 use crate::error::{Error, Result};
 use crate::events::{Change, InputEvent};
-use crate::lifecycle::{Context, FollowUps};
+use crate::lifecycle::{Context, FollowUps, Wakeup};
 use crate::style::Theme;
 use crate::view::View;
 
@@ -53,6 +53,21 @@ pub(crate) struct Dispatched {
     pub(crate) change: Change,
     pub(crate) quit: bool,
     pub(crate) theme: Option<Theme>,
+    pub(crate) wakeup: Option<Wakeup>,
+}
+
+impl Dispatched {
+    fn merge(&mut self, delivered: Delivered) {
+        self.change = self.change.max(delivered.change);
+        self.quit |= delivered.quit;
+        self.consumed |= delivered.outcome.is_consumed();
+        if delivered.wakeup.is_some() {
+            self.wakeup = delivered.wakeup;
+        }
+        if delivered.theme.is_some() {
+            self.theme = delivered.theme;
+        }
+    }
 }
 
 /// The framework-owned component tree.
@@ -161,6 +176,7 @@ impl Tree {
             change: Change::None,
             quit: false,
             theme: None,
+            wakeup: None,
         };
         let Some(focus) = self.focus.clone() else {
             return Ok(result);
@@ -175,13 +191,8 @@ impl Tree {
         chain.reverse();
         for (slot, is_focus) in chain {
             let delivered = self.deliver(slot, input, &cx.with_focused(is_focus), budget)?;
-            result.change = result.change.max(delivered.change);
-            result.quit |= delivered.quit;
-            if let Some(theme) = delivered.theme {
-                result.theme = Some(theme);
-            }
-            if delivered.outcome.is_consumed() {
-                result.consumed = true;
+            result.merge(delivered);
+            if result.consumed {
                 break;
             }
         }
@@ -201,6 +212,7 @@ impl Tree {
             change: Change::None,
             quit: false,
             theme: None,
+            wakeup: None,
         };
         let targets: Vec<(SlotId, bool)> = self
             .mounted
@@ -209,11 +221,7 @@ impl Tree {
             .collect();
         for (slot, is_focus) in targets {
             let delivered = self.deliver(slot, input, &cx.with_focused(is_focus), budget)?;
-            result.change = result.change.max(delivered.change);
-            result.quit |= delivered.quit;
-            if let Some(theme) = delivered.theme {
-                result.theme = Some(theme);
-            }
+            result.merge(delivered);
         }
         Ok(result)
     }
@@ -224,7 +232,7 @@ impl Tree {
         input: &InputEvent,
         cx: &Context,
         budget: &mut FollowUps,
-    ) -> Result<crate::component::Delivered> {
+    ) -> Result<Delivered> {
         let slot = self
             .get_mut(id)
             .ok_or_else(|| Error::Lifecycle("mounted component has no slot".to_string()))?;

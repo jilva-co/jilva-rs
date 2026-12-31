@@ -36,7 +36,7 @@ pub use events::{
     MouseEvent, MouseKind, Outcome, SpecialKey,
 };
 pub use layout::{Align, Constraint, Direction, Layout, Rect};
-pub use lifecycle::{App, Context, Driven, Effects, LifecycleState, Model};
+pub use lifecycle::{App, Context, Driven, Effects, LifecycleState, Model, Sender, TrySendError};
 pub use motion::{Easing, Lerp, Transition};
 pub use output::{Ansi16Color, OutputCommand, ResolvedAttributes, ResolvedColor};
 pub use renderer::{Buffer, Cell, Damage, DiffOptions, Renderer, diff, redraw};

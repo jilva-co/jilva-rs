@@ -7,10 +7,12 @@
 //! path belong to the driver in `jilva-terminal`; nothing here performs I/O.
 
 mod app;
+mod ingress;
 mod tree;
 
-pub(crate) use app::FollowUps;
 pub use app::{App, Context, Driven, Effects, Model};
+pub(crate) use app::{FollowUps, Wakeup};
+pub use ingress::{Sender, TrySendError};
 
 /// Lifecycle state of an application run.
 ///

@@ -5,7 +5,8 @@
 //! [`Duration`] measured from any epoch the caller chooses.
 //! There is no global clock, no timer, no
 //! thread, and no async: tests drive time by hand and get bit-identical
-//! values. The runtime does not yet schedule animation wakeups.
+//! values. Request a sample with [crate::Effects::wake_at] and rearm only
+//! while the transition is active.
 //!
 //! ```text
 //! injected now ─► transition.value_at(now) ─► View ─► paint ─► diff

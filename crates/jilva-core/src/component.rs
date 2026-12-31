@@ -15,7 +15,7 @@ use std::fmt;
 
 use crate::error::{Error, Result};
 use crate::events::{Change, Event, InputEvent, Outcome};
-use crate::lifecycle::{Context, Effects, FollowUps};
+use crate::lifecycle::{Context, Effects, FollowUps, Wakeup};
 use crate::style::Theme;
 use crate::view::View;
 
@@ -211,6 +211,7 @@ pub(crate) struct Delivered {
     pub(crate) change: Change,
     pub(crate) quit: bool,
     pub(crate) theme: Option<Theme>,
+    pub(crate) wakeup: Option<Wakeup>,
 }
 
 /// The object-safe face of every [`Component`], used by the runtime.
@@ -315,6 +316,7 @@ impl<C: Component> ErasedComponent for C {
             change,
             quit: effects.quit_requested(),
             theme: effects.take_theme(),
+            wakeup: effects.take_wakeup(),
         })
     }
 
